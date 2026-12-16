@@ -167,6 +167,58 @@ ApplicationWindow {
         editBar.playheadSec = t;
         player.show(i, clip.in + t - clip.start, playing());
     }
+    // Keep timeline input immediate, but only send another paused preview
+    // seek once the decoder catches up or the fallback expires.
+    property var dragPreviewInFlight: null
+    property var dragPreviewNext: null
+    function requestDragPreview(index, sourceTime) {
+        var clip = timeline.clips[index]
+        if (!clip) return
+        var video = backend.videos[clip.source]
+        if (!video) return
+        var target = { index: index, time: sourceTime, url: video.url.toString() }
+        player.pause()
+        if (!editBar.interacting) {
+            finishDragPreview(false)
+            player.show(index, sourceTime, false)
+            return
+        }
+        if (!dragPreviewInFlight) {
+            dispatchDragPreview(target)
+            return
+        }
+        var active = dragPreviewInFlight
+        dragPreviewNext = active.index === index && active.time === sourceTime && active.url === target.url
+            ? null : target
+    }
+    function dispatchDragPreview(target) {
+        dragPreviewInFlight = target
+        dragSeekFallback.restart()
+        player.show(target.index, target.time, false)
+    }
+    function dragPreviewSettled(target) {
+        if (!target || target !== dragPreviewInFlight)
+            return
+        dragSeekFallback.stop()
+        dragPreviewInFlight = null
+        var next = dragPreviewNext
+        dragPreviewNext = null
+        if (next && editBar.interacting)
+            dispatchDragPreview(next)
+    }
+    function finishDragPreview(commit) {
+        var next = dragPreviewNext
+        dragPreviewInFlight = null
+        dragPreviewNext = null
+        dragSeekFallback.stop()
+        if (commit && next)
+            player.show(next.index, next.time, false)
+    }
+    Timer {
+        id: dragSeekFallback
+        interval: 125
+        onTriggered: win.dragPreviewSettled(win.dragPreviewInFlight)
+    }
     // Moves the clip under the playhead one place earlier or later, keeping
     // the playhead on the same frame of it.
     function moveClipBy(direction) {
@@ -695,7 +747,8 @@ ApplicationWindow {
     Connections {
         target: win.timeline
         function onChanged() {
-            Qt.callLater(win.resync);
+            if (!editBar.interacting)
+                Qt.callLater(win.resync);
         }
     }
     function resync() {
@@ -852,9 +905,14 @@ ApplicationWindow {
             }
             Connections {
                 target: videoOut.videoSink
-                enabled: player.priming
+                enabled: player.priming || win.dragPreviewInFlight !== null
                 function onVideoFrameChanged(frame) {
-                    player.finishPriming();
+                    if (player.priming)
+                        player.finishPriming()
+                    var target = win.dragPreviewInFlight
+                    if (target && player.pendingMs < 0 && player.source.toString() === target.url
+                            && backend.previewFrameMatches(videoOut.videoSink, Math.round(target.time * 1000)))
+                        Qt.callLater(win.dragPreviewSettled, target)
                 }
             }
 
@@ -934,13 +992,12 @@ ApplicationWindow {
                 accent: win.accent
                 accentForeground: win.accentForeground
                 onScrub: (seconds) => {
-                    player.pause();
-                    seekTo(seconds);
+                    var t = Math.max(0, Math.min(seconds, timeline.duration))
+                    var i = timeline.clipAt(t), clip = timeline.clips[i]
+                    if (clip) win.requestDragPreview(i, clip.in + t - clip.start)
                 }
-                onScrubClip: (index, sourceTime) => {
-                    player.pause();
-                    player.show(index, sourceTime, false);
-                }
+                onScrubClip: (index, sourceTime) => win.requestDragPreview(index, sourceTime)
+                onScrubFinished: (commit) => win.finishDragPreview(commit)
             }
 
             IconButton {
@@ -1199,6 +1256,7 @@ ApplicationWindow {
                 win.seekTo(to);
         }
         function onInfoChanged() {
+            win.finishDragPreview(false)
             win.noticeText = "";
             noticeTimer.stop();
             // Drop any prime or load still pending for the last video.

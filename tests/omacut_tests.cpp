@@ -188,6 +188,7 @@ public:
         exportedClips = timeline.clips();
     }
     Q_INVOKABLE void saveFrame(double) {}
+    Q_INVOKABLE bool previewFrameMatches(QVideoSink *, int) const { return false; }
     Q_INVOKABLE void stepFrame(double t, int direction) { emit frameStepped(t, t + direction * 0.04); }
     Q_INVOKABLE bool addVideos(const QVariantList &, double) { return false; }
 
@@ -410,6 +411,8 @@ private slots:
     void qmlDoubleClickSplitsAndJoins();
     void qmlFilmstripHoldsStillUnderADrag();
     void qmlPressingHandleScrubsItsFrame();
+    void scrubCoalescesAcrossSourcesAndFlushesOnRelease();
+    void previewAcknowledgesOnlyMatchingFrames();
     void formatTimeShowsHoursFromSixtyMinutes();
     void qmlDropOpensThenAddsVideos();
     void qmlDropTakesOnlyLocalFiles();
@@ -2715,6 +2718,59 @@ void BackendTests::qmlDoubleClickSplitsAndJoins() {
     // Undo still works (the trim gesture from the second press was closed).
     backend.timeline.undo();
     QCOMPARE(backend.timeline.clips().size(), 2);
+}
+
+void BackendTests::previewAcknowledgesOnlyMatchingFrames() {
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVideoSink sink;
+    QVERIFY(!backend.previewFrameMatches(&sink, 50));
+    QVideoFrame frame(QImage(16, 16, QImage::Format_RGB32));
+    QVERIFY(frame.isValid());
+    frame.setStartTime(33333);
+    frame.setEndTime(66666);
+    sink.setVideoFrame(frame);
+    QVERIFY(backend.previewFrameMatches(&sink, 50));
+    QVERIFY(backend.previewFrameMatches(&sink, 33));
+    QVERIFY(!backend.previewFrameMatches(&sink, 10));
+    QVERIFY(!backend.previewFrameMatches(&sink, 90));
+}
+
+void BackendTests::scrubCoalescesAcrossSourcesAndFlushesOnRelease() {
+    const QString second = makeVideo(QStringLiteral("scrub second.mp4"), 2.0, false, QStringLiteral("64x64"), QStringLiteral("30"));
+    QVERIFY(!second.isEmpty());
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    const QUrl secondUrl = QUrl::fromLocalFile(second);
+    QVERIFY(backend.addVideo(secondUrl, 0.0));
+    waitForProbe(backend);
+    QmlHarness harness(backend);
+    auto *window = harness.window();
+    QVERIFY(window);
+    auto *bar = harness.editBar();
+    auto *player = window->findChild<QMediaPlayer *>();
+    QVERIFY(bar && player);
+    window->show();
+    window->requestActivate();
+    QTest::qWait(100);
+    auto at = [&](double fraction) {
+        return bar->mapToScene(QPointF(bar->width() * fraction, bar->height() / 2)).toPoint();
+    };
+    QTest::mouseMove(window, at(0.2), 0);
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at(0.2), 0);
+    QVERIFY(bar->property("interacting").toBool());
+    QVERIFY(!bar->property("trimming").toBool());
+    QTest::mouseMove(window, at(0.80), 0);
+    QTest::mouseMove(window, at(0.60), 0);
+    const double target = bar->property("playheadSec").toDouble();
+    QVERIFY(target > 1.6 && target < 2.0);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at(0.60), 0);
+    QTRY_COMPARE(player->source(), secondUrl);
+    QTRY_VERIFY(qAbs(player->property("pausedSourceTime").toDouble() - (target - 1.0)) < 0.001);
+    QTRY_VERIFY(qAbs(player->position() - qRound64((target - 1.0) * 1000)) <= 34);
+    QTRY_VERIFY(player->playbackState() != QMediaPlayer::PlayingState);
 }
 
 void BackendTests::qmlPressingHandleScrubsItsFrame() {

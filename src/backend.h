@@ -3,6 +3,8 @@
 #include <QObject>
 #include <QString>
 #include <QUrl>
+#include <QVideoSink>
+#include <QVideoFrame>
 #include <QVariantList>
 
 #include <functional>
@@ -77,6 +79,7 @@ public:
     Q_INVOKABLE void saveFrame(double t);
     // Resolve the adjacent displayed frame without blocking the UI.
     Q_INVOKABLE void stepFrame(double t, int direction);
+    Q_INVOKABLE bool previewFrameMatches(QVideoSink *sink, int targetMs) const;
 
     // Write the clips to dst. A non-zero scaleHeight downscales the shorter
     // side to that size.

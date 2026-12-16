@@ -278,6 +278,19 @@ bool Backend::load(const QUrl &url) {
     return true;
 }
 
+bool Backend::previewFrameMatches(QVideoSink *sink, int targetMs) const {
+    if (!sink) return false;
+    const QVideoFrame frame = sink->videoFrame();
+    if (!frame.isValid() || frame.startTime() < 0)
+        return false;
+    const qint64 target = qint64(targetMs) * 1000;
+    // Frame timestamps are microseconds, but the player seeks in ms. Allow
+    // a millisecond on either side for rounding. Unknown timestamps fall
+    // back to the scrub timer rather than acknowledging an old frame.
+    return frame.startTime() <= target + 1000
+        && qMax(frame.startTime(), frame.endTime()) >= target - 1000;
+}
+
 bool Backend::loadProject(const QUrl &url) {
     if (busy())
         return false;

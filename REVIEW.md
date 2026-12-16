@@ -126,3 +126,19 @@ project, and a larger multi-clip edit before replacing the packaged app.
 - Duplicate source indexes share thumbnail identity within a project open,
   but keep separate timeline and playback indexes. Initial requests for 12
   entries backed by six files fell from 12 to six. Each reopen uses fresh keys.
+
+## Additional performance round 2: scrubbing
+
+Playhead and trim feedback are immediate. Paused preview seeks now retain
+only the latest queued position while one request is in flight. A matching
+video frame advances the queue, or a 125 ms fallback for backends that do
+not report suitable timestamps. Release flushes the final position; the
+queue is cleared on cancellation and when loading another edit.
+
+With 60 Hz input over identical 1.5 s sweeps of generated 1080p H.264, the
+120-clip offscreen benchmark on two cloud CPUs went from 1–2 distinct
+preview frames to 6–9, with the longest freeze falling from 813–815 ms to
+310–445 ms. On four CPUs it went from 2 frames to 16–17. All 12 adaptive
+sweeps (1080p and 720p) ended at the same requested position, paused, with
+the same within-one-frame preview as the pre-change runs. This measures
+preview smoothness, not export speed or laptop hardware decoding.

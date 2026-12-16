@@ -185,6 +185,7 @@ Item {
     // Asks for the frame at a source time in clip index, e.g. under a dragged handle.
     signal scrubClip(int index, real sourceTime)
     signal scrub(real seconds)
+    signal scrubFinished(bool commit)
 
     // Track seconds where sequence time t is shown, and back. Off any clip,
     // a track time goes to the start of the next clip, or the end of the edit.
@@ -482,6 +483,7 @@ Item {
         }
         function pickUp() {
             if (mode !== EditBar.Scrub || clipIndex < 0 || root.clips.length < 2) return
+            root.scrubFinished(false)
             grabOffset = root.timeForX(mouseX) - root.positions[clipIndex].start
             mode = EditBar.Move
             cursorShape = Qt.ClosedHandCursor
@@ -528,6 +530,7 @@ Item {
         }
         onReleased: {
             hold.stop()
+            var scrubbed = mode === EditBar.Trim || mode === EditBar.Scrub
             if (mode === EditBar.Trim) {
                 root.timeline.endGesture()
                 // The playhead stays on the frame the handle was dropped at.
@@ -542,12 +545,14 @@ Item {
                 seek(root.timeline.clipStart(target))
             }
             mode = EditBar.Idle; clipIndex = -1
+            if (scrubbed) root.scrubFinished(true)
             // A drag can end off the bar, and then no exit follows to clear it.
             if (containsMouse) hover(mouseX, mouseY)
             else unhover()
         }
         onCanceled: {
             hold.stop()
+            root.scrubFinished(false)
             if (mode === EditBar.Trim) { root.timeline.endGesture(); root.settleView() }
             mode = EditBar.Idle; clipIndex = -1
             if (containsMouse) hover(mouseX, mouseY)
@@ -560,6 +565,7 @@ Item {
             // The second press already started a trim or scrub; cancel it before
             // mutating the clip list so positions and onReleased stay valid.
             hold.stop()
+            root.scrubFinished(false)
             if (mode === EditBar.Trim) root.timeline.endGesture()
             mode = EditBar.Idle; clipIndex = -1
             if (hit.split >= 0) root.timeline.joinClips(hit.split)
