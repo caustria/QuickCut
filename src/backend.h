@@ -153,6 +153,7 @@ private:
     edit::Clips m_savedClips;
     quint64 m_editRevision = 0;
     quint64 m_openProjectRevision = 0;
+    quint64 m_openVideoRevision = 0;
     QList<Video> m_videos;
     int m_nextThumbKey = 0;
     // The open dialog adds a video at this sequence time, rather than starting over.

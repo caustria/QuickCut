@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QPointer>
 #include <QProcess>
 #include <QTemporaryFile>
@@ -104,10 +105,13 @@ Backend::~Backend() {
 
 void Backend::wireFilePicker() {
     connect(m_filePicker, &FilePicker::openSelected, this, [this](const QUrl &url) {
-        if (std::exchange(m_adding, false))
+        if (std::exchange(m_adding, false)) {
             addVideo(url, m_addAt);
-        else
+        } else if (m_openVideoRevision != m_editRevision || busy()) {
+            emit loadError(tr("The edit changed while the picker was open. Choose Open Video again."));
+        } else {
             load(url);
+        }
     });
     connect(m_filePicker, &FilePicker::exportSelected, this, [this](const QUrl &url, int scaleHeight) {
         exportClips(url, m_exportDialogClips, scaleHeight);
@@ -290,6 +294,9 @@ bool Backend::loadProject(const QUrl &url) {
         QString error, resolvedPath;
         QList<Video> videos;
         QList<double> durations;
+        // Duplicate imports have distinct timeline indexes, but one file needs
+        // only one probe per open. Never reuse yesterday's metadata.
+        QHash<QString, ffmpeg::VideoInfo> probed;
         if (projectfile::read(path, &project, &error, &resolvedPath)) {
             for (const QString &source : project.sources) {
                 const QFileInfo file(source);
@@ -297,12 +304,18 @@ bool Backend::loadProject(const QUrl &url) {
                     error = tr("Missing project video: %1").arg(source);
                     break;
                 }
-                const auto info = ffmpeg::probe(source);
+                const QString resolvedSource = file.canonicalFilePath();
+                const QString key = resolvedSource.isEmpty() ? source : resolvedSource;
+                auto cached = probed.constFind(key);
+                auto info = cached == probed.cend() ? ffmpeg::probe(source) : cached.value();
                 if (!info.ok) {
                     error = tr("Could not open project video %1: %2").arg(source, info.error);
                     break;
                 }
+                if (cached == probed.cend())
+                    probed.insert(key, info);
                 Video video;
+                info.path = source;
                 video.info = info;
                 video.url = QUrl::fromLocalFile(source);
                 videos.append(video);
@@ -453,11 +466,17 @@ bool Backend::addVideos(const QVariantList &urls, double t) {
 }
 
 void Backend::openVideoDialog() {
+    if (busy())
+        return;
+    m_openVideoRevision = m_editRevision;
     m_adding = false;
     m_filePicker->openVideo();
 }
 
 void Backend::addVideoDialog(double t) {
+    if (busy())
+        return;
+    m_openVideoRevision = m_editRevision; // Add opens as replacement in an empty editor.
     m_adding = !m_videos.isEmpty();
     m_addAt = t;
     m_filePicker->openVideo();

@@ -79,6 +79,11 @@ signals:
 
 private:
     void apply(const edit::Clips &next);
+    void notifyClipsChanged();
+    // Multiple bindings and drag handlers can ask for these same maps after
+    // a single edit. QVariantList copies share their storage.
+    mutable QVariantList m_cachedClipList;
+    mutable bool m_clipListValid = false;
 
     QList<double> m_sourceDurations;
     edit::Clips m_clips;

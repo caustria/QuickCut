@@ -83,3 +83,30 @@ covering all seven reported cases:
   local filesystem paths.
 
 These tests still do not substitute for the native Wayland file-picker check.
+
+## Second Astra High review and performance pass
+
+The read-only review of `6816363` independently confirmed all seven original
+fixes. The follow-up extends the stale-picker guard to **Open Video** (not Add
+Video) and keeps relative media paths portable when the project and its
+footage are accessed through a directory symlink.
+
+Two measured hotspots were addressed without changing playback or export
+quality:
+
+- **Timeline updates:** cache QML's derived clip list until the edit changes.
+  Astra measured 74 identical list constructions per drag update with 12
+  clips and 614 with 120 clips. Each now constructs the list once after a
+  mutation and shares it across reads. A separate C++ hot-path replay on
+  cloud Qt 6.8.2 dropped from 0.328 to 0.007 ms/update (12 clips) and from
+  25.15 to 0.11 ms/update (120 clips), with identical checksums. The replay
+  times the list path, not rendering or end-to-end laptop UI performance.
+- **Project open:** reuse successful ffprobe results for repeated references to
+  the same resolved file, only within that open. The regression fixture has
+  four entries (including an alias) pointing to two files and checks that
+  there are two real ffprobe calls per open, with all four indexes retained.
+  Every clip is still validated and each reopen re-probes the files.
+
+Native Omarchy portal behavior and performance on the target laptop remain
+unmeasured. Verify on the laptop with a real video, an old project, a new
+project, and a larger multi-clip edit before replacing the packaged app.

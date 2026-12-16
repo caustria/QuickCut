@@ -97,7 +97,12 @@ bool write(const QString &path, const Project &p, QString *error, QString *resol
     QJsonArray sources, clips;
     const QDir dir = QFileInfo(target).absoluteDir();
     for (const QString &source : p.sources) {
-        QString relative = dir.relativeFilePath(source);
+        const QFileInfo media(source);
+        const QString parent = media.absoluteDir().canonicalPath();
+        // Compare physical parent directories, without dereferencing the
+        // media filename itself if the project deliberately points to a link.
+        const QString local = parent.isEmpty() ? source : QDir(parent).filePath(media.fileName());
+        QString relative = dir.relativeFilePath(local);
         if (relative.startsWith(':'))
             relative.prepend(QStringLiteral("./"));
         sources.append(relative != QStringLiteral("..") && !relative.startsWith("../")

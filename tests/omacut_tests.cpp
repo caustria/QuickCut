@@ -352,6 +352,10 @@ private slots:
     void qmlProjectShortcutsAndDirtyPrompt();
     void namedProjectRejectsExportToMissingSourcePath();
     void projectPickerRejectsStaleSelection();
+    void videoPickerRejectsStaleReplacement();
+    void projectBesideMediaSurvivesDirectoryAliasMove();
+    void projectProbesEachPhysicalSourceOnlyOnce();
+    void clipListCacheRefreshesBeforeObservers();
     void failedProjectSavePreservesExistingFile();
     void projectLinksAndColonPathsReopen();
     void qmlProjectMenuAndQuitRespectBusyState();
@@ -929,6 +933,124 @@ void BackendTests::projectPickerRejectsStaleSelection() {
     waitForProbe(backend);
     QCOMPARE(backend.timeline()->clips().size(), 1);
     QVERIFY(!backend.projectDirty());
+}
+
+void BackendTests::videoPickerRejectsStaleReplacement() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    const auto saved = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("video-picker.omacut")));
+    QVERIFY(backend.saveProject(saved));
+    QmlHarness harness(backend);
+    auto *window = harness.window();
+    QVERIFY(window);
+    window->requestActivate();
+    QTest::qWait(100);
+    QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
+    QTRY_COMPARE(picker->openCount, 1);
+    backend.timeline()->split(0.5);
+    const auto expected = backend.timeline()->clips();
+    QSignalSpy failed(&backend, &Backend::loadError);
+    emit picker->openSelected(videoUrl());
+    QCOMPARE(failed.count(), 1);
+    QVERIFY(!backend.busy());
+    QCOMPARE(backend.timeline()->clips(), expected);
+    QCOMPARE(backend.projectUrl(), saved);
+    QVERIFY(backend.timeline()->canUndo());
+    QVERIFY(backend.projectDirty());
+}
+
+void BackendTests::projectBesideMediaSurvivesDirectoryAliasMove() {
+    QTemporaryDir parent;
+    QVERIFY(parent.isValid());
+    const QString original = parent.filePath(QStringLiteral("original"));
+    const QString alias = parent.filePath(QStringLiteral("linked"));
+    const QString moved = parent.filePath(QStringLiteral("moved"));
+    QVERIFY(QDir().mkdir(original));
+    QVERIFY(QFile::link(original, alias));
+    QVERIFY(QFile::copy(m_videoPath, original + "/clip.mp4"));
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(QUrl::fromLocalFile(alias + "/clip.mp4")));
+    waitForProbe(backend);
+    QVERIFY(backend.saveProject(QUrl::fromLocalFile(alias + "/edit.omacut")));
+    QVERIFY(QDir().rename(original, moved));
+    QSignalSpy loaded(&backend, &Backend::infoChanged);
+    QVERIFY(backend.loadProject(QUrl::fromLocalFile(moved + "/edit.omacut")));
+    waitForProbe(backend);
+    QCOMPARE(loaded.count(), 1);
+    QCOMPARE(backend.source(), QUrl::fromLocalFile(moved + "/clip.mp4"));
+}
+
+void BackendTests::projectProbesEachPhysicalSourceOnlyOnce() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString realProbe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    QVERIFY(!realProbe.isEmpty());
+    QVERIFY(QFile::copy(m_videoPath, dir.filePath("a.mp4")));
+    QVERIFY(QFile::copy(m_videoPath, dir.filePath("b.mp4")));
+    QVERIFY(QFile::link(dir.filePath("a.mp4"), dir.filePath("alias.mp4")));
+    QFile wrapper(dir.filePath("ffprobe"));
+    QVERIFY(wrapper.open(QIODevice::WriteOnly));
+    const QByteArray script = R"sh(#!/bin/sh
+printf 'probe\n' >> "$OMACUT_PROBE_LOG"
+exec "$OMACUT_REAL_PROBE" "$@"
+)sh";
+    QCOMPARE(wrapper.write(script), script.size());
+    wrapper.close();
+    QVERIFY(wrapper.setPermissions(QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    const QString filePath = dir.filePath("edit.omacut");
+    QFile project(filePath);
+    QVERIFY(project.open(QIODevice::WriteOnly));
+    const QByteArray json = R"({"format":"omacut","version":1,"sources":["a.mp4","a.mp4","alias.mp4","b.mp4"],"clips":[{"source":2,"in":0.1,"out":0.8},{"source":1,"in":0,"out":0.5},{"source":3,"in":0.1,"out":0.9}]})";
+    QCOMPARE(project.write(json), json.size());
+    project.close();
+    EnvVarGuard pathGuard("PATH"), logGuard("OMACUT_PROBE_LOG"), toolGuard("OMACUT_REAL_PROBE");
+    qputenv("PATH", QFile::encodeName(dir.path()) + ':' + qgetenv("PATH"));
+    qputenv("OMACUT_PROBE_LOG", QFile::encodeName(dir.filePath("log")));
+    qputenv("OMACUT_REAL_PROBE", QFile::encodeName(realProbe));
+
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QSignalSpy loaded(&backend, &Backend::infoChanged);
+    for (int i = 1; i <= 2; ++i) {
+        QVERIFY(backend.loadProject(QUrl::fromLocalFile(filePath)));
+        waitForProbe(backend);
+        QCOMPARE(loaded.count(), i);
+        QFile log(dir.filePath("log"));
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        QCOMPARE(log.readAll().count('\n'), 2 * i);
+        QCOMPARE(backend.videoList().size(), 4);
+        QCOMPARE(backend.timeline()->clips(), (edit::Clips{{2, 0.1, 0.8}, {1, 0.0, 0.5}, {3, 0.1, 0.9}}));
+    }
+}
+
+void BackendTests::clipListCacheRefreshesBeforeObservers() {
+    Timeline t;
+    t.reset(4.0);
+    const auto original = t.clipList();
+    const auto reread = t.clipList();
+    QCOMPARE(original.constData(), reread.constData());
+    QVariantList observed;
+    connect(&t, &Timeline::changed, &t, [&] { observed = t.clipList(); });
+    t.split(2.0);
+    QCOMPARE(observed.size(), 2);
+    QCOMPARE(observed.at(1).toMap().value("start").toDouble(), 2.0);
+    QCOMPARE(observed.at(1).toMap().value("in").toDouble(), 2.0);
+    t.setClip(0, 0.0, 1.0);
+    QCOMPARE(observed.at(1).toMap().value("start").toDouble(), 1.0);
+    t.undo();
+    QCOMPARE(observed.at(1).toMap().value("start").toDouble(), 2.0);
+    t.redo();
+    QCOMPARE(observed.at(1).toMap().value("start").toDouble(), 1.0);
+    t.markExported(t.clips());
+    QCOMPARE(observed.at(1).toMap().value("start").toDouble(), 1.0);
+    t.restore({3.0, 4.0}, {{1, 0.5, 2.0}});
+    QCOMPARE(observed.size(), 1);
+    QCOMPARE(observed.at(0).toMap().value("source").toInt(), 1);
+    QCOMPARE(observed.at(0).toMap().value("in").toDouble(), 0.5);
 }
 
 void BackendTests::failedProjectSavePreservesExistingFile() {

@@ -3,9 +3,13 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <utility>
 
 QVariantList Timeline::clipList() const {
+    if (m_clipListValid)
+        return m_cachedClipList;
     QVariantList result;
+    result.reserve(m_clips.size());
     double start = 0.0;
     for (const edit::Clip &clip : m_clips) {
         result.append(QVariantMap{{QStringLiteral("source"), clip.source},
@@ -15,7 +19,15 @@ QVariantList Timeline::clipList() const {
                                   {QStringLiteral("end"), start + clip.length()}});
         start += clip.length();
     }
-    return result;
+    m_cachedClipList = std::move(result);
+    m_clipListValid = true;
+    return m_cachedClipList;
+}
+
+void Timeline::notifyClipsChanged() {
+    m_clipListValid = false;
+    m_cachedClipList.clear();
+    emit changed();
 }
 
 bool Timeline::unexported() const {
@@ -31,7 +43,7 @@ void Timeline::reset(double duration) {
     m_undo.clear();
     m_redo.clear();
     m_gesture = false;
-    emit changed();
+    notifyClipsChanged();
 }
 
 void Timeline::restore(const QList<double> &sourceDurations, const edit::Clips &clips) {
@@ -41,7 +53,7 @@ void Timeline::restore(const QList<double> &sourceDurations, const edit::Clips &
     m_undo.clear();
     m_redo.clear();
     m_gesture = false;
-    emit changed();
+    notifyClipsChanged();
 }
 
 int Timeline::addSource(double duration, double t) {
@@ -67,7 +79,7 @@ void Timeline::apply(const edit::Clips &next) {
         m_gestureRecorded = m_gesture;
     }
     m_clips = next;
-    emit changed();
+    notifyClipsChanged();
 }
 
 int Timeline::clipAt(double t) const {
@@ -216,7 +228,7 @@ void Timeline::undo() {
         return;
     m_redo.append(m_clips);
     m_clips = m_undo.takeLast();
-    emit changed();
+    notifyClipsChanged();
 }
 
 void Timeline::redo() {
@@ -224,5 +236,5 @@ void Timeline::redo() {
         return;
     m_undo.append(m_clips);
     m_clips = m_redo.takeLast();
-    emit changed();
+    notifyClipsChanged();
 }
