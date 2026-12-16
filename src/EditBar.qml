@@ -537,7 +537,12 @@ Item {
                 root.playheadSec = root.timeline.clipStart(clipIndex) + edgeFrameTime - root.clips[clipIndex].in
                 root.settleView()
             }
-            if (mode === EditBar.Remove && overRemoveButton(mouseX, mouseY)) root.timeline.removeClip(clipHovered)
+            if (mode === EditBar.Remove && overRemoveButton(mouseX, mouseY)) {
+                var removed = clipHovered
+                // Let timeline observers resync the preview to a surviving clip.
+                mode = EditBar.Idle
+                root.timeline.removeClip(removed)
+            }
             if (mode === EditBar.Move) {
                 var from = clipIndex, target = moveTarget
                 mode = EditBar.Idle; clipIndex = -1

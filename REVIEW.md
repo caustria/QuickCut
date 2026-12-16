@@ -142,3 +142,29 @@ preview frames to 6–9, with the longest freeze falling from 813–815 ms to
 sweeps (1080p and 720p) ended at the same requested position, paused, with
 the same within-one-frame preview as the pre-change runs. This measures
 preview smoothness, not export speed or laptop hardware decoding.
+
+## Additional performance round 3: export memory and preview checks
+
+The final review also found that clicking a clip's remove button could
+leave the deleted clip in the preview. The removal now ends the pointer
+interaction before mutating the timeline, and a real QML regression test
+checks the remaining source and position. A separate test covers releasing
+a scrub across two sources while the original source is still loading.
+
+For exports with at least 12 segments on machines with up to four logical
+CPUs, each FFmpeg video input gets a small decoder-thread budget. Shorter
+edits and larger CPUs keep FFmpeg's defaults, and encoder parameters and
+export quality are unchanged. In three alternating cloud runs per mode,
+median peak RSS for 12 generated cuts was:
+
+| Logical CPUs | Fixture | Default | Budgeted |
+| --- | --- | ---: | ---: |
+| 2 | Same-source 1080p | 1,156 MiB | 830 MiB |
+| 2 | Mixed-size, audio plus silence | 1,140 MiB | 944 MiB |
+| 4 | Same-source 1080p | 1,241 MiB | 985 MiB |
+| 4 | Mixed-size, audio plus silence | 1,287 MiB | 1,039 MiB |
+
+The bench used the actual final command builder under CPU affinity. Each
+fixture's default and budgeted MP4s were byte-identical. Wall time ranged
+from about 7% faster to 1.4% slower in these runs; use the change for memory
+headroom, not a guarantee of faster exports.

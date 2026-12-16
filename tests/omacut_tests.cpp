@@ -412,6 +412,7 @@ private slots:
     void qmlFilmstripHoldsStillUnderADrag();
     void qmlPressingHandleScrubsItsFrame();
     void scrubCoalescesAcrossSourcesAndFlushesOnRelease();
+    void mouseRemovalShowsTheRemainingVideo();
     void previewAcknowledgesOnlyMatchingFrames();
     void formatTimeShowsHoursFromSixtyMinutes();
     void qmlDropOpensThenAddsVideos();
@@ -433,6 +434,7 @@ private slots:
     void timelineEditsAtATime();
     void trimArgsReencodeForPreciseCuts();
     void trimArgsConcatenateTheRanges();
+    void largeExportsOnlyCapInputDecodersOnSmallMachines();
     void trimArgsFitDifferentVideosTogether();
     void trimArgsScaleTheShorterSide();
     void exportHeightsNeverUpscale();
@@ -2773,6 +2775,37 @@ void BackendTests::scrubCoalescesAcrossSourcesAndFlushesOnRelease() {
     QTRY_VERIFY(player->playbackState() != QMediaPlayer::PlayingState);
 }
 
+void BackendTests::mouseRemovalShowsTheRemainingVideo() {
+    const QString second = makeVideo(QStringLiteral("remove first keep second.mp4"), 2.0,
+                                     false, QStringLiteral("64x64"), QStringLiteral("30"));
+    QVERIFY(!second.isEmpty());
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    const QUrl secondUrl = QUrl::fromLocalFile(second);
+    QVERIFY(backend.addVideo(secondUrl, 0.0));
+    waitForProbe(backend);
+    QmlHarness harness(backend);
+    auto *window = harness.window();
+    QVERIFY(window);
+    auto *bar = harness.editBar();
+    auto *player = window->findChild<QMediaPlayer *>();
+    QVERIFY(bar && player);
+    window->show();
+    window->requestActivate();
+    QTest::qWait(100);
+    QVERIFY(QMetaObject::invokeMethod(window, "seekTo", Q_ARG(QVariant, QVariant(0.2))));
+    QTRY_COMPARE(player->source(), videoUrl());
+    const auto x = bar->mapToScene(QPointF(bar->property("pxPerSec").toDouble() - 30, 16)).toPoint();
+    QTest::mouseMove(window, x);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, x);
+    QCOMPARE(backend.timeline()->clips(), (edit::Clips{{1, 0.0, 2.0}}));
+    QTRY_COMPARE(player->source(), secondUrl);
+    QTRY_VERIFY(qAbs(player->position() - 200) <= 34);
+    QTRY_VERIFY(player->playbackState() != QMediaPlayer::PlayingState);
+}
+
 void BackendTests::qmlPressingHandleScrubsItsFrame() {
     ShortcutBackend backend(placeholderUrl(m_dir), 20.0);
     QmlHarness harness(backend);
@@ -3376,6 +3409,31 @@ void BackendTests::trimArgsReencodeForPreciseCuts() {
 
 static QString filterGraph(const QStringList &args) {
     return args.value(args.indexOf(QStringLiteral("-filter_complex")) + 1);
+}
+
+void BackendTests::largeExportsOnlyCapInputDecodersOnSmallMachines() {
+    QList<ffmpeg::Segment> segments;
+    for (int i = 0; i < 12; ++i)
+        segments.append({i % 2 ? "b.mp4" : "a.mp4", 0.0, 1.0, i % 2 == 0});
+    const auto baseline = ffmpeg::trimArgs(segments, "out.mp4", 1920, 1080, 0, 8);
+    QVERIFY(!baseline.contains("-threads:v"));
+    QVERIFY(!ffmpeg::trimArgs(segments.mid(0, 11), "out.mp4", 1920, 1080, 0, 2)
+                 .contains("-threads:v"));
+    for (const int cpus : {2, 4}) {
+        const auto args = ffmpeg::trimArgs(segments, "out.mp4", 1920, 1080, 0, cpus);
+        QCOMPARE(args.count("-threads:v"), 12);
+        QStringList unchanged;
+        for (qsizetype i = 0; i < args.size(); ++i) {
+            if (args.at(i) == "-threads:v") {
+                QCOMPARE(args.at(i + 1), QString::number(cpus / 2));
+                QCOMPARE(args.at(i + 2), QStringLiteral("-i"));
+                ++i;
+            } else {
+                unchanged.append(args.at(i));
+            }
+        }
+        QCOMPARE(unchanged, baseline);
+    }
 }
 
 void BackendTests::trimArgsConcatenateTheRanges() {

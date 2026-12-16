@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QThread>
 
 namespace ffmpeg {
 
@@ -355,7 +356,13 @@ QStringList frameArgs(const QString &path, double frameTime, double keyframeTime
 }
 
 QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
-                     int width, int height, int scaleHeight) {
+                     int width, int height, int scaleHeight, int logicalCpuCount) {
+    const int cpus = logicalCpuCount > 0 ? logicalCpuCount : QThread::idealThreadCount();
+    // Each cut becomes a separate decoder. On small machines many decoder
+    // pools can exhaust memory during concat. Leave small jobs and larger
+    // machines on FFmpeg's defaults, and never cap the output encoder.
+    const int decoderThreads = segments.size() >= 12 && cpus > 0 && cpus <= 4
+                             ? (cpus <= 2 ? 1 : 2) : 0;
     bool audio = false;
     bool mixed = false;
     for (const Segment &segment : segments) {
@@ -374,8 +381,10 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
     for (int i = 0; i < segments.size(); ++i) {
         const Segment &segment = segments[i];
         const QString length = QString::number(qMax(segment.end - segment.start, 0.0), 'f', 3);
-        args << "-ss" << QString::number(segment.start, 'f', 3) << "-t" << length
-             << "-i" << segment.path;
+        args << "-ss" << QString::number(segment.start, 'f', 3) << "-t" << length;
+        if (decoderThreads)
+            args << "-threads:v" << QString::number(decoderThreads);
+        args << "-i" << segment.path;
         if (!mixed) {
             inputs += QString("[%1:V:0]").arg(i) + (audio ? QString("[%1:a:0]").arg(i) : QString());
             continue;

@@ -69,9 +69,10 @@ struct Segment {
 // different videos are fitted into width x height, letterboxed, with silence
 // for any without audio. A non-zero scaleHeight downscales so the shorter
 // side becomes scaleHeight (1080p of a portrait video is 1080 wide), always
-// preserving the aspect ratio.
+// preserving the aspect ratio. A zero logicalCpuCount autodetects the
+// available CPUs; an explicit value lets tests exercise the thread budget.
 QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
-                     int width, int height, int scaleHeight = 0);
+                     int width, int height, int scaleHeight = 0, int logicalCpuCount = 0);
 
 // Locate a tool on PATH; returns empty string if missing.
 QString toolPath(const QString &tool);
