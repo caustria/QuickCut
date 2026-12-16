@@ -52,3 +52,14 @@ the project folder remain absolute. The format cannot recover edits from a
 closed upstream session or reconstitute cuts from an exported MP4. Keep the
 upstream Omarchy package if desired; run the fork’s build directly for testing.
 The repository has not been published and does not include user footage.
+
+## Cloud verification
+
+Built on Debian 13 with GCC 14.2 and Qt 6.8.2 using FFmpeg and Qt's offscreen
+software backend. The project tests use generated video samples, not user
+footage. Also compared the failing offscreen regression cases against the
+upstream base in the same environment (with the same Qt 6.8-compatible
+QDragEnterEvent test argument): both synthetic drag/drop tests, the
+quit-during-export test, and the portal daemon test failed on upstream too.
+The environment cannot open the D-Bus daemon socket. This does not replace a
+native Omarchy/Wayland test of the real portal dialogs.
