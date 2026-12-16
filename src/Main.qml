@@ -13,7 +13,36 @@ ApplicationWindow {
     minimumWidth: 640
     minimumHeight: 460
     visible: true
-    title: backend.source.toString() === "" ? "omacut" : "omacut — " + fileName(backend.source)
+    readonly property bool hasProject: backend.projectUrl.toString() !== ""
+    title: !hasVideo ? "omacut" : "omacut — "
+        + fileName(hasProject ? backend.projectUrl : backend.source)
+        + (hasProject && backend.projectDirty ? " *" : "")
+    menuBar: MenuBar {
+        Menu {
+            title: qsTr("File")
+            MenuItem {
+                text: qsTr("Open Project…")
+                enabled: !backend.busy
+                onTriggered: win.openProject()
+            }
+            MenuItem {
+                text: qsTr("Save Project")
+                enabled: win.hasVideo && !backend.busy && !editBar.interacting
+                onTriggered: backend.saveProjectDialog(false)
+            }
+            MenuItem {
+                text: qsTr("Save Project As…")
+                enabled: win.hasVideo && !backend.busy && !editBar.interacting
+                onTriggered: backend.saveProjectDialog(true)
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: qsTr("Export Video…")
+                enabled: win.hasVideo && !backend.busy
+                onTriggered: win.exportVideo()
+            }
+        }
+    }
     readonly property bool hasVideo: backend.source.toString() !== ""
     readonly property color accent: theme.accent
     readonly property color accentForeground: theme.accentForeground
@@ -33,7 +62,9 @@ ApplicationWindow {
     // first video is never dirty — that's just the source.
     readonly property bool unexported: hasVideo && timeline.unexported
     // Quitting mid-export would stop it, so that asks too, edited or not.
-    readonly property bool quitAsks: unexported || backend.exporting
+    readonly property bool hasDiscardableEdit: hasProject ? backend.projectDirty : unexported
+    readonly property bool quitAsks: hasDiscardableEdit || backend.exporting
+    property bool openingProject: false
     onQuitAsksChanged: if (!quitAsks) quitConfirmVisible = false
     // Editing shortcuts go quiet while a dialog or the help overlay is up,
     // a probe is about to replace the timeline, or a handle is dragged.
@@ -58,12 +89,24 @@ ApplicationWindow {
     function openVideo() {
         if (backend.busy)
             return;
-        if (unexported) {
+        if (hasDiscardableEdit) {
+            openingProject = false;
             player.pause();
             openConfirmVisible = true;
             return;
         }
         backend.openVideoDialog();
+    }
+    function openProject() {
+        if (backend.busy)
+            return;
+        if (hasDiscardableEdit) {
+            openingProject = true;
+            player.pause();
+            openConfirmVisible = true;
+            return;
+        }
+        backend.openProjectDialog();
     }
     function addVideo() {
         if (backend.busy)
@@ -394,6 +437,20 @@ ApplicationWindow {
             win.quitConfirmVisible = false;
             exportVideo();
         }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Alt+O"
+        context: Qt.ApplicationShortcut
+        enabled: !win.overlayOpen && !backend.busy
+        onActivated: openProject()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+S"
+        context: Qt.ApplicationShortcut
+        enabled: win.hasVideo && !win.overlayOpen && !backend.busy && !editBar.interacting
+        onActivated: backend.saveProjectDialog(false)
     }
 
     Shortcut {
@@ -1047,6 +1104,8 @@ ApplicationWindow {
                         { keys: "Ctrl O", action: qsTr("Open a video") },
                         { keys: "Ctrl Shift O", action: qsTr("Add a video after this clip") },
                         { keys: "Ctrl S", action: qsTr("Export") },
+                        { keys: "Ctrl Alt O", action: qsTr("Open Project…") },
+                        { keys: "Ctrl Shift S", action: qsTr("Save Project") },
                         { keys: "Q", action: qsTr("Quit") },
                         { keys: "?", action: qsTr("Show these shortcuts") }
                     ]
@@ -1074,39 +1133,52 @@ ApplicationWindow {
     // --- open confirmation (replacing an unexported edit) ---
     ConfirmDialog {
         visible: win.openConfirmVisible
-        title: qsTr("Unexported edit")
-        message: qsTr("Opening another video will discard this edit. Open it anyway?")
+        title: win.hasProject ? qsTr("Unsaved project") : qsTr("Unexported edit")
+        message: win.openingProject ? qsTr("Opening a project will discard the current edits. Open it anyway?")
+                                    : qsTr("Opening another video will discard this edit. Open it anyway?")
         buttons: [
             { text: qsTr("Keep editing"), mnemonic: "K" },
-            { text: qsTr("Open video"), mnemonic: "O", primary: true }
+            { text: win.openingProject ? qsTr("Open project") : qsTr("Open video"), mnemonic: "O", primary: true }
         ]
         onDismissed: win.openConfirmVisible = false
         onChosen: (index) => {
             win.openConfirmVisible = false;
-            if (index === 1)
-                backend.openVideoDialog();
+            if (index === 1) {
+                if (win.openingProject)
+                    backend.openProjectDialog();
+                else
+                    backend.openVideoDialog();
+            }
         }
     }
 
     // --- quit confirmation ---
     ConfirmDialog {
         visible: win.quitConfirmVisible
-        title: backend.exporting ? qsTr("Exporting") : qsTr("Unexported edit")
+        title: backend.exporting ? qsTr("Exporting")
+                                 : (win.hasProject ? qsTr("Unsaved project") : qsTr("Unexported edit"))
         message: backend.exporting ? qsTr("The export is still running, and quitting stops it. Quit anyway?")
-                                   : qsTr("Your edit hasn't been exported. Quit anyway?")
+                 : (win.hasProject ? qsTr("Your project has unsaved changes. Quit anyway?")
+                                   : qsTr("Your edit hasn't been exported. Quit anyway?"))
         // Already exporting: there's nothing to start, so no Export.
         buttons: [
             { text: qsTr("Cancel"), mnemonic: "C" },
             { text: qsTr("Quit"), mnemonic: "Q" }
-        ].concat(backend.exporting ? [] : [{ text: qsTr("Export"), mnemonic: "E", primary: true }])
+        ].concat(backend.exporting ? [] : [win.hasProject
+            ? { text: qsTr("Save Project"), mnemonic: "S", primary: true }
+            : { text: qsTr("Export"), mnemonic: "E", primary: true }])
         initialFocus: backend.exporting ? 0 : 2
         onDismissed: win.quitConfirmVisible = false
         onChosen: (index) => {
             win.quitConfirmVisible = false;
             if (index === 1)
                 forceQuit();
-            else if (index === 2)
-                exportVideo();
+            else if (index === 2) {
+                if (win.hasProject)
+                    backend.saveProjectDialog(false);
+                else
+                    exportVideo();
+            }
         }
     }
 
@@ -1129,8 +1201,8 @@ ApplicationWindow {
             player.source = "";
             editBar.zoomed = false;
             editBar.playheadSec = 0;
-            if (win.hasVideo)
-                player.show(0, 0, false);
+            if (win.hasVideo && timeline.clips.length)
+                player.show(0, timeline.clips[0].in, false);
         }
         function onExportDone(path) {
             win.showNotice(qsTr("Saved %1").arg(path));
@@ -1147,8 +1219,11 @@ ApplicationWindow {
         function onFrameStepFailed(message) {
             win.showNotice(qsTr("Could not step to the frame: %1").arg(message));
         }
+        function onProjectSaved(path) {
+            win.showNotice(qsTr("Project saved: %1").arg(path));
+        }
         function onLoadError(message) {
-            win.showNotice(qsTr("Cannot open video: %1").arg(message));
+            win.showNotice(message);
         }
         function onExportReopenFailed() {
             win.showNotice(qsTr("Saved, but couldn't reopen it, so the clips no longer match the file."));

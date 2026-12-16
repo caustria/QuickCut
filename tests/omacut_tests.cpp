@@ -102,6 +102,10 @@ public:
     QList<int> lastScaleHeights;
 
     void openVideo() override { ++openCount; }
+    void openProject() override { ++projectOpenCount; }
+    void saveProject(const QUrl &url) override { projectSaveUrl = url; }
+    int projectOpenCount = 0;
+    QUrl projectSaveUrl;
 
     void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) override {
         ++exportCount;
@@ -143,6 +147,8 @@ class ShortcutBackend : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool probing READ probing NOTIFY busyChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY busyChanged)
+    Q_PROPERTY(QUrl projectUrl READ projectUrl CONSTANT)
+    Q_PROPERTY(bool projectDirty READ projectDirty CONSTANT)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QObject *timeline READ timelineObject CONSTANT)
 
@@ -166,6 +172,10 @@ public:
     QString status() const { return {}; }
     QObject *timelineObject() { return &timeline; }
 
+    QUrl projectUrl() const { return {}; }
+    bool projectDirty() const { return false; }
+    Q_INVOKABLE void openProjectDialog() {}
+    Q_INVOKABLE void saveProjectDialog(bool) {}
     Q_INVOKABLE void openVideoDialog() { ++openCount; }
     Q_INVOKABLE void addVideoDialog(double t) {
         ++addCount;
@@ -202,6 +212,7 @@ public:
     int exportCount = 0;
 
 signals:
+    void projectSaved(const QString &path);
     void infoChanged();
     void videosChanged();
     void busyChanged();
@@ -329,6 +340,10 @@ private slots:
     void init();
     void openDialogDelegatesToFilePicker();
     void pickerSelectionLoadsVideo();
+    void projectReopensAndKeepsCuts();
+    void badProjectKeepsCurrentEdit();
+    void projectPickerSeparatesSaveFromExport();
+    void qmlProjectShortcutsAndDirtyPrompt();
     void loadRefusesAnythingButAbsoluteLocalPaths();
     void addingAVideoInsertsItAfterThePlayheadsClip();
     void probeReportsTheDisplayedSize();
@@ -715,6 +730,144 @@ void BackendTests::probeFallsBackPastNaDuration() {
     QVERIFY2(info.ok, qPrintable(info.error));
     QCOMPARE(info.duration, 2.5);
     QCOMPARE(info.start, 0.0);
+}
+
+void BackendTests::projectReopensAndKeepsCuts() {
+    const QString secondPath = makeVideo(QStringLiteral("second project video.mp4"), 2.0, true);
+    QVERIFY(!secondPath.isEmpty());
+    const QUrl path = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("edit.omacut")));
+    edit::Clips expected;
+    {
+        ThumbProvider provider;
+        Backend backend(&provider, new FakeFilePicker);
+        QVERIFY(backend.load(videoUrl()));
+        waitForProbe(backend);
+        QVERIFY(backend.addVideo(QUrl::fromLocalFile(secondPath), 0.0));
+        waitForProbe(backend);
+        backend.timeline()->setClip(0, 0.12, 0.72);
+        backend.timeline()->setClip(1, 0.25, 1.75);
+        backend.timeline()->moveClip(1, 0);
+        expected = backend.timeline()->clips();
+        QCOMPARE(expected.size(), 2);
+        QVERIFY(backend.projectDirty());
+        QSignalSpy saved(&backend, &Backend::projectSaved);
+        QVERIFY(backend.saveProject(path));
+        QCOMPARE(saved.count(), 1);
+        QVERIFY(!backend.projectDirty());
+        QFile file(path.toLocalFile());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll().contains("second project video.mp4"));
+    }
+    ThumbProvider provider;
+    Backend reopened(&provider, new FakeFilePicker);
+    QSignalSpy loaded(&reopened, &Backend::infoChanged);
+    QVERIFY(reopened.loadProject(path));
+    QVERIFY(reopened.probing());
+    waitForProbe(reopened);
+    QCOMPARE(loaded.count(), 1);
+    QCOMPARE(reopened.projectUrl(), path);
+    QCOMPARE(reopened.timeline()->clips(), expected);
+    QCOMPARE(reopened.videoList().size(), 2);
+    QVERIFY(!reopened.projectDirty());
+    QVERIFY(!reopened.timeline()->canUndo());
+    reopened.timeline()->split(0.5);
+    QVERIFY(reopened.projectDirty());
+    reopened.timeline()->markExported(reopened.timeline()->clips());
+    QVERIFY(reopened.projectDirty());
+    reopened.timeline()->undo();
+    QVERIFY(!reopened.projectDirty());
+
+    QSignalSpy failed(&reopened, &Backend::exportFailed);
+    reopened.exportClips(videoUrl(), expected);
+    QCOMPARE(failed.count(), 1);
+}
+
+void BackendTests::badProjectKeepsCurrentEdit() {
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    backend.timeline()->setClip(0, 0.1, 0.6);
+    const auto expected = backend.timeline()->clips();
+    QVERIFY(backend.projectDirty());
+    const auto path = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("bad.omacut")));
+    QSignalSpy failed(&backend, &Backend::loadError);
+    QSignalSpy loaded(&backend, &Backend::infoChanged);
+    const QList<QByteArray> invalid = {
+        "{",
+        R"({"format":"omacut","version":2,"sources":["clip.mp4"],"clips":[{"source":0,"in":0,"out":1}]})",
+        R"({"format":"omacut","version":1,"sources":["clip.mp4","missing.mp4"],"clips":[{"source":1,"in":0,"out":1}]})",
+        R"({"format":"omacut","version":1,"sources":["clip.mp4"],"clips":[{"source":0,"in":0,"out":100}]})",
+        R"({"format":"omacut","version":1,"sources":["clip.mp4"],"clips":[{"source":99,"in":0,"out":1}]})"
+    };
+    for (qsizetype i = 0; i < invalid.size(); ++i) {
+        QFile file(path.toLocalFile());
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(invalid.at(i)), invalid.at(i).size());
+        file.close();
+        QVERIFY(backend.loadProject(path));
+        waitForProbe(backend);
+        QCOMPARE(failed.count(), i + 1);
+        QCOMPARE(loaded.count(), 0);
+        QCOMPARE(backend.source(), videoUrl());
+        QCOMPARE(backend.timeline()->clips(), expected);
+        QVERIFY(backend.projectDirty());
+    }
+}
+
+void BackendTests::projectPickerSeparatesSaveFromExport() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    backend.openProjectDialog();
+    QCOMPARE(picker->projectOpenCount, 1);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    backend.timeline()->setClip(0, 0.2, 0.8);
+    backend.saveProjectDialog();
+    QCOMPARE(picker->projectSaveUrl.fileName(), QStringLiteral("clip.omacut"));
+    QCOMPARE(picker->exportCount, 0);
+    const auto project = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("picker.omacut")));
+    emit picker->projectSaveSelected(project);
+    QVERIFY(!backend.projectDirty());
+    backend.timeline()->setClip(0, 0.3, 0.7);
+    backend.saveProjectDialog();
+    QVERIFY(!backend.projectDirty());
+    backend.saveProjectDialog(true);
+    QCOMPARE(picker->projectSaveUrl, project);
+}
+
+void BackendTests::qmlProjectShortcutsAndDirtyPrompt() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    QmlHarness harness(backend);
+    auto *window = harness.window();
+    QVERIFY(window);
+    window->show();
+    window->requestActivate();
+    QTest::qWait(100);
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(!picker->projectSaveUrl.isEmpty());
+    QCOMPARE(picker->exportCount, 0);
+    const QUrl path = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("gui project.omacut")));
+    emit picker->projectSaveSelected(path);
+    QTRY_VERIFY(window->title().contains(QStringLiteral("gui project.omacut")));
+    backend.timeline()->setClip(0, 0.2, 0.7);
+    QTRY_VERIFY(window->title().endsWith('*'));
+    QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_VERIFY(window->property("openConfirmVisible").toBool());
+    QCOMPARE(picker->projectOpenCount, 0);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!window->property("openConfirmVisible").toBool());
+    backend.timeline()->markExported(backend.timeline()->clips());
+    QVERIFY(window->property("quitAsks").toBool());
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+    QTRY_VERIFY(!window->title().endsWith('*'));
+    QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier | Qt::AltModifier);
+    QTRY_COMPARE(picker->projectOpenCount, 1);
 }
 
 void BackendTests::probeRunsOffTheUiThread() {
@@ -3425,7 +3578,7 @@ static bool dropUrls(QQuickWindow *window, const QList<QUrl> &urls) {
     QMimeData mime;
     mime.setUrls(urls);
     const QPointF point(window->width() / 2, window->height() / 3);
-    QDragEnterEvent enter(point, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QDragEnterEvent enter(point.toPoint(), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(window, &enter);
     if (!enter.isAccepted()) {
         QDragLeaveEvent leave;

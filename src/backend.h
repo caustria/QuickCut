@@ -24,6 +24,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool probing READ probing NOTIFY busyChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY busyChanged)
+    Q_PROPERTY(QUrl projectUrl READ projectUrl NOTIFY projectChanged)
+    Q_PROPERTY(bool projectDirty READ projectDirty NOTIFY projectChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QObject *timeline READ timeline CONSTANT)
 
@@ -34,6 +36,8 @@ public:
     ~Backend() override;
 
     QUrl source() const { return m_videos.isEmpty() ? QUrl() : m_videos.first().url; }
+    QUrl projectUrl() const { return m_projectUrl; }
+    bool projectDirty() const { return m_timeline.clips() != m_savedClips; }
     QVariantList videoList() const;
     // Busy while exporting or while a probe is in flight: either way the
     // set of videos is about to change, so opening or adding must wait.
@@ -47,6 +51,8 @@ public:
     // refused outright (busy, or not an absolute local path); the outcome
     // itself arrives via infoChanged or loadError.
     bool load(const QUrl &url);
+    bool loadProject(const QUrl &url);
+    bool saveProject(const QUrl &url);
     // Add a video as a clip after the one under t, sequence seconds. Like
     // load(), the probe finishes in the background.
     bool addVideo(const QUrl &url, double t);
@@ -58,6 +64,8 @@ public:
     // Open native desktop file dialogs.
     Q_INVOKABLE void openVideoDialog();
     Q_INVOKABLE void addVideoDialog(double t);
+    Q_INVOKABLE void openProjectDialog();
+    Q_INVOKABLE void saveProjectDialog(bool saveAs = false);
     // Exports the clips as they are when the dialog opens.
     Q_INVOKABLE void exportDialog();
 
@@ -80,6 +88,8 @@ public:
 
 signals:
     void infoChanged();
+    void projectChanged();
+    void projectSaved(const QString &path);
     void videosChanged();
     void busyChanged();
     void statusChanged();
@@ -138,6 +148,8 @@ private:
     ThumbProvider *m_provider;
     FilePicker *m_filePicker;
     Timeline m_timeline;
+    QUrl m_projectUrl;
+    edit::Clips m_savedClips;
     QList<Video> m_videos;
     int m_nextThumbKey = 0;
     // The open dialog adds a video at this sequence time, rather than starting over.

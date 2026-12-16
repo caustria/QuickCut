@@ -66,8 +66,14 @@ int main(int argc, char *argv[]) {
 
     // Optionally open a file passed on the command line.
     const QStringList args = app.arguments();
-    if (args.size() > 1)
-        backend.load(QUrl::fromLocalFile(QFileInfo(args.at(1)).absoluteFilePath()));
+    if (args.size() > 1) {
+        const QFileInfo file(args.at(1));
+        const QUrl url = QUrl::fromLocalFile(file.absoluteFilePath());
+        if (file.suffix().compare(QStringLiteral("omacut"), Qt::CaseInsensitive) == 0)
+            backend.loadProject(url);
+        else
+            backend.load(url);
+    }
 
     return app.exec();
 }

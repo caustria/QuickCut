@@ -149,6 +149,11 @@ PortalFileFilters mp4Filters() {
     return {mp4Filter()};
 }
 
+PortalFileFilter projectFilter() {
+    return {QCoreApplication::translate("PortalFilePicker", "OmaCut project"),
+            {{0, QStringLiteral("*.omacut")}}};
+}
+
 QString portalToken() {
     return QStringLiteral("omacut_%1").arg(QRandomGenerator::global()->generate());
 }
@@ -183,6 +188,25 @@ void PortalFilePicker::openVideo() {
     options.insert(QStringLiteral("current_filter"), QVariant::fromValue(videoFilter()));
 
     requestFile(QStringLiteral("OpenFile"), tr("Open Video File"), options, Action::Open);
+}
+
+void PortalFilePicker::openProject() {
+    QVariantMap opts;
+    opts.insert(QStringLiteral("modal"), true);
+    opts.insert(QStringLiteral("multiple"), false);
+    opts.insert(QStringLiteral("current_folder"), portalPathBytes(openFolder()));
+    opts.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{projectFilter()}));
+    requestFile(QStringLiteral("OpenFile"), tr("Open Project"), opts, Action::OpenProject);
+}
+
+void PortalFilePicker::saveProject(const QUrl &suggestedUrl) {
+    const QFileInfo target(suggestedUrl.toLocalFile());
+    QVariantMap opts;
+    opts.insert(QStringLiteral("modal"), true);
+    opts.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath()));
+    opts.insert(QStringLiteral("current_name"), target.fileName());
+    opts.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{projectFilter()}));
+    requestFile(QStringLiteral("SaveFile"), tr("Save Project"), opts, Action::SaveProject);
 }
 
 void PortalFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) {
@@ -321,6 +345,14 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
     const QUrl url(uris.first());
     if (action == Action::Open) {
         emit openSelected(url);
+        return;
+    }
+    if (action == Action::OpenProject) {
+        emit projectOpenSelected(url);
+        return;
+    }
+    if (action == Action::SaveProject) {
+        emit projectSaveSelected(url);
         return;
     }
     if (action != Action::Export)

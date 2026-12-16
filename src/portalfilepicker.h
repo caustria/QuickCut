@@ -14,6 +14,8 @@ public:
     ~PortalFilePicker() override;
 
     void openVideo() override;
+    void openProject() override;
+    void saveProject(const QUrl &suggestedUrl) override;
     void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) override;
 
 private slots:
@@ -23,6 +25,8 @@ private:
     enum class Action {
         None,
         Open,
+        OpenProject,
+        SaveProject,
         Export
     };
 

@@ -6,6 +6,14 @@ Built using **Qt Quick (QML)** UI with the Material style — the same Qt stack 
 
 <img width="3227" height="3227" alt="screenshot-2026-06-23_15-20-40" src="https://github.com/user-attachments/assets/c76047c8-618f-4c1c-91f9-e7024c4f953b" />
 
+## Project files (this fork)
+
+Use **File → Save Project** or **Ctrl+Shift+S** to save an editable `.omacut` file. Use **File → Open Project** or **Ctrl+Alt+O** to reopen it. **Save Project As** makes a separate project file. **Ctrl+S** still exports an MP4, just like upstream. Once a project has been saved or opened, exporting does not clear its unsaved-changes warning.
+
+The project stores your ordered cuts and paths to the original videos; it does not copy the footage. Keep the media alongside the project (or in a subfolder) if you want to move them together. If a source is missing or a project can’t be read, the existing edit stays open. The first cut opens at its in-point. Undo history is local to the session.
+
+See [REVIEW.md](REVIEW.md) for scope, build instructions, and the review checklist.
+
 ## Editing
 
 The timeline shows your clips in the order they play, each framed with a handle at both ends over its own filmstrip. Clips sit over their own footage, so what you cut stays on the timeline, dimmed, between them, and nothing moves when you trim: dragging a handle back over the dimmed footage restores it. Playback and export skip whatever isn't in a clip. The timeline only changes scale when you zoom, or add, remove or reorder clips.

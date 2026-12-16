@@ -19,6 +19,7 @@
 
 #include "filepicker.h"
 #include "portalfilepicker.h"
+#include "projectfile.h"
 #include "thumbprovider.h"
 
 namespace {
@@ -80,6 +81,7 @@ Backend::Backend(ThumbProvider *provider, FilePicker *filePicker, QObject *paren
     if (!m_filePicker->parent())
         m_filePicker->setParent(this);
     wireFilePicker();
+    connect(&m_timeline, &Timeline::changed, this, &Backend::projectChanged);
 }
 
 Backend::~Backend() {
@@ -107,6 +109,8 @@ void Backend::wireFilePicker() {
     connect(m_filePicker, &FilePicker::exportSelected, this, [this](const QUrl &url, int scaleHeight) {
         exportClips(url, m_exportDialogClips, scaleHeight);
     });
+    connect(m_filePicker, &FilePicker::projectOpenSelected, this, &Backend::loadProject);
+    connect(m_filePicker, &FilePicker::projectSaveSelected, this, &Backend::saveProject);
     connect(m_filePicker, &FilePicker::failed, this, &Backend::loadError);
 }
 
@@ -200,6 +204,8 @@ void Backend::applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &i
 
         if (!pending.adding || m_videos.isEmpty()) {
             m_videos = {video};
+            m_projectUrl = QUrl();
+            m_savedClips = video.info.duration > 0 ? edit::Clips{{0, 0.0, video.info.duration}} : edit::Clips{};
             m_timeline.reset(video.info.duration);
             emit videosChanged();
             emit infoChanged();
@@ -250,6 +256,129 @@ bool Backend::load(const QUrl &url) {
         return false;
     enqueueVideo(pending);
     return true;
+}
+
+bool Backend::loadProject(const QUrl &url) {
+    if (busy())
+        return false;
+    QString path;
+    if (!isLocalAbsolutePath(url, &path)) {
+        emit loadError(tr("Only local project files can be opened."));
+        return false;
+    }
+    m_probing = true;
+    emit busyChanged();
+    const QPointer<Backend> guard(this);
+    QThreadPool::globalInstance()->start([guard, url, path] {
+        projectfile::Project project;
+        QString error;
+        QList<Video> videos;
+        QList<double> durations;
+        if (projectfile::read(path, &project, &error)) {
+            for (const QString &source : project.sources) {
+                const QFileInfo file(source);
+                if (!file.isFile()) {
+                    error = tr("Missing project video: %1").arg(source);
+                    break;
+                }
+                const auto info = ffmpeg::probe(source);
+                if (!info.ok) {
+                    error = tr("Could not open project video %1: %2").arg(source, info.error);
+                    break;
+                }
+                Video video;
+                video.info = info;
+                video.url = QUrl::fromLocalFile(source);
+                videos.append(video);
+                durations.append(info.duration);
+            }
+            if (error.isEmpty()) {
+                for (const auto &clip : project.clips) {
+                    if (clip.out > durations.at(clip.source)) {
+                        error = tr("A project clip extends past the end of %1.")
+                                    .arg(project.sources.at(clip.source));
+                        break;
+                    }
+                }
+            }
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(),
+            [guard, url, project, error, videos, durations]() mutable {
+                if (!guard)
+                    return;
+                if (error.isEmpty()) {
+                    for (auto &video : videos) {
+                        video.thumbKey = ++guard->m_nextThumbKey;
+                        guard->m_provider->setVideo(video.thumbKey, video.info.path);
+                    }
+                    guard->m_videos = videos;
+                    guard->m_projectUrl = url;
+                    guard->m_savedClips = project.clips;
+                    guard->m_timeline.restore(durations, project.clips);
+                    emit guard->videosChanged();
+                    emit guard->infoChanged();
+                }
+                guard->m_probing = false;
+                emit guard->busyChanged();
+                if (!error.isEmpty())
+                    emit guard->loadError(error);
+            }, Qt::QueuedConnection);
+    });
+    return true;
+}
+
+bool Backend::saveProject(const QUrl &url) {
+    if (busy() || m_timeline.clips().isEmpty())
+        return false;
+    QString path;
+    if (!isLocalAbsolutePath(url, &path)
+        || QFileInfo(path).suffix().compare(QStringLiteral("omacut"), Qt::CaseInsensitive) != 0
+        || isVideoPath(path)) {
+        emit loadError(tr("Choose a local .omacut file that is not a source video."));
+        return false;
+    }
+    projectfile::Project project;
+    const auto clips = m_timeline.clips();
+    QList<int> mapping(m_videos.size(), -1);
+    QList<bool> used(m_videos.size(), false);
+    for (const auto &clip : clips)
+        used[clip.source] = true;
+    for (qsizetype i = 0; i < m_videos.size(); ++i) {
+        if (used.at(i)) {
+            mapping[i] = project.sources.size();
+            project.sources.append(m_videos.at(i).info.path);
+        }
+    }
+    for (const auto &clip : clips)
+        project.clips.append({mapping.at(clip.source), clip.in, clip.out});
+    QString error;
+    if (!projectfile::write(path, project, &error)) {
+        emit loadError(error);
+        return false;
+    }
+    m_projectUrl = url;
+    m_savedClips = clips;
+    emit projectChanged();
+    emit projectSaved(path);
+    return true;
+}
+
+void Backend::openProjectDialog() {
+    if (!busy())
+        m_filePicker->openProject();
+}
+
+void Backend::saveProjectDialog(bool saveAs) {
+    if (busy() || m_timeline.clips().isEmpty())
+        return;
+    if (!saveAs && !m_projectUrl.isEmpty()) {
+        saveProject(m_projectUrl);
+        return;
+    }
+    const QFileInfo src(m_videos.first().info.path);
+    m_filePicker->saveProject(m_projectUrl.isEmpty()
+        ? QUrl::fromLocalFile(src.dir().filePath(src.completeBaseName() + ".omacut"))
+        : m_projectUrl);
 }
 
 bool Backend::addVideo(const QUrl &url, double t) {
@@ -520,6 +649,10 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
         return;
     }
     const QString outPath = mp4PathFor(selectedPath);
+    if (!m_projectUrl.isEmpty() && isVideoPath(outPath)) {
+        emit exportFailed(tr("Export to a different file to preserve the project’s source videos."));
+        return;
+    }
     if (outPath != selectedPath && QFileInfo::exists(outPath)) {
         emit exportFailed(tr("%1 already exists.")
                               .arg(QFileInfo(outPath).fileName()));
