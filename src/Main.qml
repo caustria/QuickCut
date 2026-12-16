@@ -601,6 +601,10 @@ ApplicationWindow {
                 pendingPlay = andPlay;
                 loadStarted = mediaStatus === MediaPlayer.LoadingMedia && source.toString() === url.toString();
                 source = url;
+                // Qt can stay in LoadingMedia when one loading source
+                // replaces another; there is no second status signal then.
+                if (mediaStatus === MediaPlayer.LoadingMedia)
+                    loadStarted = true;
                 return;
             }
             pendingMs = -1;
@@ -701,7 +705,8 @@ ApplicationWindow {
             advanceClip(false);
         }
         function takePending() {
-            if (pendingMs < 0)
+            if (pendingMs < 0 || !loadStarted
+                    || (mediaStatus !== MediaPlayer.LoadedMedia && mediaStatus !== MediaPlayer.BufferedMedia))
                 return;
             var ms = pendingMs;
             pendingMs = -1;
