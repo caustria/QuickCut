@@ -359,7 +359,7 @@ private slots:
     void clipListCacheRefreshesBeforeObservers();
     void failedProjectSavePreservesExistingFile();
     void projectLinksAndColonPathsReopen();
-    void qmlProjectMenuAndQuitRespectBusyState();
+    void qmlQuitAndOpenProjectRespectBusyState();
     void loadRefusesAnythingButAbsoluteLocalPaths();
     void addingAVideoInsertsItAfterThePlayheadsClip();
     void probeReportsTheDisplayedSize();
@@ -2042,14 +2042,12 @@ static QQuickWindow *showEditor(QmlHarness &harness, ShortcutBackend &backend) {
     return window;
 }
 
-void BackendTests::qmlProjectMenuAndQuitRespectBusyState() {
+void BackendTests::qmlQuitAndOpenProjectRespectBusyState() {
     ShortcutBackend backend(QUrl::fromLocalFile(m_videoPath), 1.0);
     backend.pretendDirtyProject(QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("busy.omacut"))));
     QmlHarness harness(backend);
     auto *window = showEditor(harness, backend);
     QVERIFY(window);
-    auto *menu = window->findChild<QQuickItem *>(QStringLiteral("projectMenuBar"));
-    QVERIFY(menu);
     backend.setProbing(true);
     QTest::keyClick(window, Qt::Key_Q);
     QVERIFY(!window->property("quitConfirmVisible").toBool());
@@ -2059,11 +2057,10 @@ void BackendTests::qmlProjectMenuAndQuitRespectBusyState() {
     backend.setProbing(false);
     QTest::keyClick(window, Qt::Key_Q);
     QTRY_VERIFY(window->property("quitConfirmVisible").toBool());
-    QVERIFY(!menu->isEnabled());
     QVERIFY(QMetaObject::invokeMethod(window, "openProject"));
     QVERIFY(!window->property("openConfirmVisible").toBool());
     QTest::keyClick(window, Qt::Key_Escape);
-    QTRY_VERIFY(menu->isEnabled());
+    QTRY_VERIFY(!window->property("quitConfirmVisible").toBool());
 }
 
 static double playhead(QmlHarness &harness) {

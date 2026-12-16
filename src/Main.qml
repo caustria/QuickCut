@@ -17,34 +17,6 @@ ApplicationWindow {
     title: !hasVideo ? "QuickCut" : "QuickCut — "
         + fileName(hasProject ? backend.projectUrl : backend.source)
         + (hasProject && backend.projectDirty ? " *" : "")
-    menuBar: MenuBar {
-        objectName: "projectMenuBar"
-        enabled: !win.overlayOpen && !win.quitting
-        Menu {
-            title: qsTr("File")
-            MenuItem {
-                text: qsTr("Open Project…")
-                enabled: !backend.busy
-                onTriggered: win.openProject()
-            }
-            MenuItem {
-                text: qsTr("Save Project")
-                enabled: win.hasVideo && !backend.busy && !editBar.interacting
-                onTriggered: backend.saveProjectDialog(false)
-            }
-            MenuItem {
-                text: qsTr("Save Project As…")
-                enabled: win.hasVideo && !backend.busy && !editBar.interacting
-                onTriggered: backend.saveProjectDialog(true)
-            }
-            MenuSeparator {}
-            MenuItem {
-                text: qsTr("Export Video…")
-                enabled: win.hasVideo && !backend.busy
-                onTriggered: win.exportVideo()
-            }
-        }
-    }
     readonly property bool hasVideo: backend.source.toString() !== ""
     readonly property color accent: theme.accent
     readonly property color accentForeground: theme.accentForeground
@@ -511,6 +483,13 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: win.hasVideo && !win.overlayOpen && !backend.busy && !editBar.interacting
         onActivated: backend.saveProjectDialog(false)
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Alt+Shift+S"
+        context: Qt.ApplicationShortcut
+        enabled: win.hasVideo && !win.overlayOpen && !backend.busy && !editBar.interacting
+        onActivated: backend.saveProjectDialog(true)
     }
 
     Shortcut {
@@ -1176,6 +1155,7 @@ ApplicationWindow {
                         { keys: "Ctrl S", action: qsTr("Export") },
                         { keys: "Ctrl Alt O", action: qsTr("Open Project…") },
                         { keys: "Ctrl Shift S", action: qsTr("Save Project") },
+                        { keys: "Ctrl Alt Shift S", action: qsTr("Save Project As…") },
                         { keys: "Q", action: qsTr("Quit") },
                         { keys: "?", action: qsTr("Show these shortcuts") }
                     ]

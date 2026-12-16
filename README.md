@@ -8,7 +8,7 @@ Built using **Qt Quick (QML)** UI with the Material style — the same Qt stack 
 
 ## Project files (this fork)
 
-Use **File → Save Project** or **Ctrl+Shift+S** to save an editable `.omacut` file. Use **File → Open Project** or **Ctrl+Alt+O** to reopen it. **Save Project As** makes a separate project file. **Ctrl+S** still exports an MP4, just like upstream. Once a project has been saved or opened, exporting does not clear its unsaved-changes warning.
+Use **Ctrl+Shift+S** to save an editable `.omacut` file. Use **Ctrl+Alt+O** to reopen it. **Ctrl+Alt+Shift+S** (Save Project As) makes a separate project file. **Ctrl+S** still exports an MP4, just like upstream. Once a project has been saved or opened, exporting does not clear its unsaved-changes warning.
 
 QuickCut keeps the existing .omacut format and can open projects from earlier builds of this fork. The project stores your ordered cuts and paths to the original videos; it does not copy the footage. Keep the media alongside the project (or in a subfolder) if you want to move them together. If a source is missing or a project can’t be read, the existing edit stays open. The first cut opens at its in-point. Undo history is local to the session.
 
@@ -48,6 +48,9 @@ Confirmations are answered from the keyboard: the arrows and Tab move between th
 - *Ctrl+O*: Open a new file to edit.
 - *Ctrl+Shift+O*: Add a video after the clip under the playhead.
 - *Ctrl+S*: Export the current edit.
+- *Ctrl+Alt+O*: Open a project.
+- *Ctrl+Shift+S*: Save the project.
+- *Ctrl+Alt+Shift+S*: Save the project as a new file.
 - *Q*: Quit (asks first if the edit hasn't been exported).
 - *?*: Show the hotkeys in the app.
 
