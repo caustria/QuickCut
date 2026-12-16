@@ -1015,6 +1015,7 @@ exec "$OMACUT_REAL_PROBE" "$@"
     ThumbProvider provider;
     Backend backend(&provider, new FakeFilePicker);
     QSignalSpy loaded(&backend, &Backend::infoChanged);
+    int previousThumbKey = 0;
     for (int i = 1; i <= 2; ++i) {
         QVERIFY(backend.loadProject(QUrl::fromLocalFile(filePath)));
         waitForProbe(backend);
@@ -1022,7 +1023,14 @@ exec "$OMACUT_REAL_PROBE" "$@"
         QFile log(dir.filePath("log"));
         QVERIFY(log.open(QIODevice::ReadOnly));
         QCOMPARE(log.readAll().count('\n'), 2 * i);
-        QCOMPARE(backend.videoList().size(), 4);
+        const auto videos = backend.videoList();
+        QCOMPARE(videos.size(), 4);
+        auto key = [&](int n) { return videos.at(n).toMap().value("thumbKey").toInt(); };
+        QVERIFY(key(0) > previousThumbKey);
+        QCOMPARE(key(0), key(1));
+        QCOMPARE(key(0), key(2));
+        QVERIFY(key(3) != key(0));
+        previousThumbKey = key(0);
         QCOMPARE(backend.timeline()->clips(), (edit::Clips{{2, 0.1, 0.8}, {1, 0.0, 0.5}, {3, 0.1, 0.9}}));
     }
 }
@@ -4473,8 +4481,10 @@ void BackendTests::qmlTimelineViewDependsOnlyOnTheEdit() {
         EditorUnderTest fresh(placeholderUrl(m_dir), video, timeline.sourceDurations());
         QVERIFY(fresh.window);
         fresh.backend.timeline.restore(timeline.sourceDurations(), clips);
-        fresh.bar->setProperty("viewStartSec", editor.bar->property("viewStartSec"));
-        fresh.bar->setProperty("viewEndSec", editor.bar->property("viewEndSec"));
+        fresh.bar->setProperty("zoomRange", QVariantMap{
+            {"start", editor.bar->property("viewStartSec")},
+            {"end", editor.bar->property("viewEndSec")}
+        });
         fresh.bar->setProperty("zoomed", editor.bar->property("zoomed"));
         fresh.bar->setProperty("playheadSec", editor.bar->property("playheadSec"));
         const BarView expected = fresh.view();

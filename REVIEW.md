@@ -110,3 +110,19 @@ quality:
 Native Omarchy portal behavior and performance on the target laptop remain
 unmeasured. Verify on the laptop with a real video, an old project, a new
 project, and a larger multi-clip edit before replacing the packaged app.
+
+## Additional performance round 1: filmstrip and zoom
+
+- Each background thumbnail decode now uses one FFmpeg decoder thread and
+  one filter thread, while keeping three concurrent jobs. Astra's four-CPU
+  replay of large 1080p H.264 projects reduced thumbnail batch completion
+  from 648 to 430 ms and peak summed RSS from 292 to 150 MiB; the compared
+  JPEGs were byte-identical. These flags do not affect preview or export.
+- Zoom computes bounds and sampling density as one snapshot. On a generated
+  120-clip edit, real offscreen QML first-zoom image requests fell from 708
+  to five (the sixth frame was already cached), and repeat zooms went from
+  703 requests and three FFmpeg launches to zero. The zoomed trim and
+  underlying media quality are unchanged.
+- Duplicate source indexes share thumbnail identity within a project open,
+  but keep separate timeline and playback indexes. Initial requests for 12
+  entries backed by six files fell from 12 to six. Each reopen uses fresh keys.

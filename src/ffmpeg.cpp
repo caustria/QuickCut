@@ -203,7 +203,10 @@ QImage frameAt(const QString &path, double time, int height, double before,
     QStringList args = {"-loglevel", "error", "-ss", QString::number(qMax(time - before, 0.0), 'f', 3)};
     if (before > 0.0)
         args << "-t" << QString::number(qMin(before, time), 'f', 3);
-    args << "-i" << path << "-frames:v" << "1"
+    // Thumbnail jobs already run in a small pool. Avoid creating a decoder
+    // and filter thread pool for each one-frame background request.
+    args << "-threads" << "1" << "-filter_threads" << "1"
+         << "-i" << path << "-frames:v" << "1"
          << "-vf" << QString("scale=-1:%1%2").arg(height).arg(before > 0.0 ? ",reverse" : "")
          << "-f" << "image2pipe" << "-vcodec" << "mjpeg" << "pipe:1";
     QProcess proc;

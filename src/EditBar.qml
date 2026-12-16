@@ -27,8 +27,9 @@ Item {
     property color accentForeground: "black"
     property bool zoomed: false
     // Frozen at zoom time, so the view doesn't shift under an edit.
-    property real viewStartSec: 0
-    property real viewEndSec: 0
+    property var zoomRange: ({ start: 0, end: 0 })
+    readonly property real viewStartSec: zoomRange.start
+    readonly property real viewEndSec: zoomRange.end
 
     // The track is a map of the footage: each video laid out whole, from its
     // start to its end, and each clip over its own footage in it. A clip
@@ -79,24 +80,41 @@ Item {
     readonly property int removeInset: 7
     readonly property int removeGap: 4
     readonly property int removeMinWidth: 60
-    // The stretch of the track currently shown, in track seconds.
-    readonly property real windowStart: zoomed ? viewStartSec : 0
-    // A drag holds the length it started with, so the handle stays under the pointer.
-    readonly property real windowEnd: zoomed ? viewEndSec : trimming ? videoEnd(area.frozen[area.frozen.length - 1]) : footageEnd
-    readonly property real windowLen: Math.max(windowEnd - windowStart, 0.001)
-    readonly property real pxPerSec: width / windowLen
+    // Bounds and sampling change together. Otherwise a zoom's finer step
+    // can briefly rasterize the old, much wider viewport.
+    readonly property var viewport: {
+        var start = zoomed ? zoomRange.start : 0
+        // A drag holds the length it started with, so the handle stays under the pointer.
+        var end = zoomed ? zoomRange.end : trimming
+                ? videoEnd(area.frozen[area.frozen.length - 1]) : footageEnd
+        var len = Math.max(end - start, 0.001), px = width / len
+        var wanted = (height - 2 * frameW) * 16 / 9 / Math.max(px, 0.001)
+        var steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800]
+        var step = 3600
+        for (var i = 0; i < steps.length; ++i) {
+            if (steps[i] >= wanted) { step = steps[i]; break }
+        }
+        return { start: start, end: end, len: len, px: px, step: step }
+    }
+    readonly property real windowStart: viewport.start
+    readonly property real windowEnd: viewport.end
+    readonly property real windowLen: viewport.len
+    readonly property real pxPerSec: viewport.px
+    readonly property real frameStep: viewport.step
     readonly property color trackColor: "#1c1c1e"
     // Frames are decoded at twice the strip's height, for sharpness on HiDPI.
     readonly property int thumbHeight: 140
+    readonly property var noFilm: ({ video: null, originX: 0, first: 0, count: 0, step: 1, px: 0 })
 
-    // A filmstrip of video source placed with its start at track time
-    // origin, from source time from to to, as far as it's on screen. Frames
-    // are placed by source time from originX, so they hold still while a
-    // handle slides over them.
     function filmOf(source, origin, from, to) {
+        var view = viewport
+        from = Math.max(from, view.start - origin)
+        to = Math.min(to, view.end - origin)
+        if (to <= from) return noFilm
+        var first = Math.floor(from / view.step)
         return {
-            video: backend.videos[source], originX: xForTime(origin),
-            from: Math.max(from, windowStart - origin), to: Math.min(to, windowEnd - origin)
+            video: backend.videos[source], originX: (origin - view.start) * view.px,
+            first: first, count: Math.ceil(to / view.step) - first, step: view.step, px: view.px
         }
     }
 
@@ -194,18 +212,8 @@ Item {
         var slack = (at.end - at.start) / 8
         var newStart = Math.max(0, at.start - slack), newEnd = Math.min(footageEnd, at.end + slack)
         if (zoomed && newStart === viewStartSec && newEnd === viewEndSec) zoomed = false
-        else { viewStartSec = newStart; viewEndSec = newEnd; zoomed = true }
+        else { zoomRange = { start: newStart, end: newEnd }; zoomed = true }
     }
-    // Seconds of source per filmstrip frame: frames about as wide as they are
-    // tall at 16:9, on a fixed ladder of steps so frames stay cached across
-    // edits and zooms.
-    readonly property real frameStep: {
-        var wanted = (height - 2 * frameW) * 16 / 9 / Math.max(pxPerSec, 0.001)
-        var steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800]
-        for (var i = 0; i < steps.length; ++i) if (steps[i] >= wanted) return steps[i]
-        return 3600
-    }
-
     Rectangle {
         id: track
         anchors.fill: parent; anchors.topMargin: root.frameW; anchors.bottomMargin: root.frameW
@@ -222,29 +230,33 @@ Item {
         Rectangle { anchors.centerIn: parent; width: 2; height: 16; radius: 1; color: root.trackColor }
     }
 
-    // Frames on the step ladder from film.from to film.to, each at its source
-    // time. offsetX is this item's own x on the track.
+    // Frames on the visible step ladder, each at its source time.
+    // offsetX is this item's own x on the track.
     component Film: Item {
         id: filmItem
-        property var film: ({ video: null, from: 0, to: 0 })
+        property var film: root.noFilm
         property real offsetX: 0
-        readonly property int first: Math.floor(film.from / root.frameStep)
         // An int property only signals a real change. Fed straight from the
         // expression, the Repeater would take every re-evaluation, as a drag
         // causes, for a new model and rebuild every frame.
-        readonly property int count: film.video ? Math.max(0, Math.ceil(film.to / root.frameStep) - first) : 0
+        readonly property int count: film.video ? film.count : 0
         Repeater {
             model: filmItem.count
             Image {
                 required property int index
-                readonly property real time: (filmItem.first + index) * root.frameStep
-                x: Math.round(filmItem.film.originX + time * root.pxPerSec) - filmItem.offsetX
-                width: Math.ceil(root.frameStep * root.pxPerSec) + 1; height: filmItem.height
+                readonly property real time: (filmItem.film.first + index) * filmItem.film.step
+                x: Math.round(filmItem.film.originX + time * filmItem.film.px) - filmItem.offsetX
+                width: Math.ceil(filmItem.film.step * filmItem.film.px) + 1; height: filmItem.height
                 // One decode size whatever the layout, so frames are extracted and cached once.
                 sourceSize.height: root.thumbHeight
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
-                source: filmItem.film.video ? "image://thumbs/" + filmItem.film.video.thumbKey + "/" + Math.round(time * 1000) : ""
+                source: {
+                    var state = filmItem.film
+                    return state.video && index < state.count
+                        ? "image://thumbs/" + state.video.thumbKey + "/" + Math.round((state.first + index) * state.step * 1000)
+                        : ""
+                }
             }
         }
     }
@@ -299,7 +311,7 @@ Item {
                 Film {
                     anchors.fill: parent; anchors.margins: root.frameW
                     clip: true
-                    film: area.mode === EditBar.Move ? root.filmOf(clipItem.at.source, clipItem.at.origin, clipItem.at.start - clipItem.at.origin, clipItem.at.end - clipItem.at.origin) : ({ video: null, from: 0, to: 0 })
+                    film: area.mode === EditBar.Move ? root.filmOf(clipItem.at.source, clipItem.at.origin, clipItem.at.start - clipItem.at.origin, clipItem.at.end - clipItem.at.origin) : root.noFilm
                     offsetX: clipItem.x + root.frameW
                 }
                 Rectangle {

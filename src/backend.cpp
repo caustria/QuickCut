@@ -294,6 +294,7 @@ bool Backend::loadProject(const QUrl &url) {
         QString error, resolvedPath;
         QList<Video> videos;
         QList<double> durations;
+        QStringList thumbnailPaths;
         // Duplicate imports have distinct timeline indexes, but one file needs
         // only one probe per open. Never reuse yesterday's metadata.
         QHash<QString, ffmpeg::VideoInfo> probed;
@@ -319,6 +320,7 @@ bool Backend::loadProject(const QUrl &url) {
                 video.info = info;
                 video.url = QUrl::fromLocalFile(source);
                 videos.append(video);
+                thumbnailPaths.append(key);
                 durations.append(info.duration);
             }
             if (error.isEmpty()) {
@@ -332,13 +334,20 @@ bool Backend::loadProject(const QUrl &url) {
             }
         }
         QMetaObject::invokeMethod(QCoreApplication::instance(),
-            [guard, resolvedPath, project, error, videos, durations]() mutable {
+            [guard, resolvedPath, project, error, videos, durations, thumbnailPaths]() mutable {
                 if (!guard)
                     return;
                 if (error.isEmpty()) {
-                    for (auto &video : videos) {
-                        video.thumbKey = ++guard->m_nextThumbKey;
-                        guard->m_provider->setVideo(video.thumbKey, video.info.path);
+                    QHash<QString, int> thumbnailKeys;
+                    for (qsizetype i = 0; i < videos.size(); ++i) {
+                        const auto &path = thumbnailPaths.at(i);
+                        int key = thumbnailKeys.value(path);
+                        if (key == 0) {
+                            key = ++guard->m_nextThumbKey;
+                            thumbnailKeys.insert(path, key);
+                            guard->m_provider->setVideo(key, path);
+                        }
+                        videos[i].thumbKey = key;
                     }
                     guard->m_videos = videos;
                     guard->m_projectUrl = QUrl::fromLocalFile(resolvedPath);
