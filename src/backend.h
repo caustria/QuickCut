@@ -89,6 +89,7 @@ public:
 signals:
     void infoChanged();
     void projectChanged();
+    void projectError(const QString &message);
     void projectSaved(const QString &path);
     void videosChanged();
     void busyChanged();

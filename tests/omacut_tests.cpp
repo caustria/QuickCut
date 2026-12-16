@@ -147,8 +147,8 @@ class ShortcutBackend : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool probing READ probing NOTIFY busyChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY busyChanged)
-    Q_PROPERTY(QUrl projectUrl READ projectUrl CONSTANT)
-    Q_PROPERTY(bool projectDirty READ projectDirty CONSTANT)
+    Q_PROPERTY(QUrl projectUrl READ projectUrl NOTIFY projectChanged)
+    Q_PROPERTY(bool projectDirty READ projectDirty NOTIFY projectChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QObject *timeline READ timelineObject CONSTANT)
 
@@ -175,7 +175,7 @@ public:
     QUrl projectUrl() const { return {}; }
     bool projectDirty() const { return false; }
     Q_INVOKABLE void openProjectDialog() {}
-    Q_INVOKABLE void saveProjectDialog(bool) {}
+    Q_INVOKABLE void saveProjectDialog(bool = false) {}
     Q_INVOKABLE void openVideoDialog() { ++openCount; }
     Q_INVOKABLE void addVideoDialog(double t) {
         ++addCount;
@@ -212,7 +212,9 @@ public:
     int exportCount = 0;
 
 signals:
+    void projectChanged();
     void projectSaved(const QString &path);
+    void projectError(const QString &message);
     void infoChanged();
     void videosChanged();
     void busyChanged();
@@ -791,7 +793,7 @@ void BackendTests::badProjectKeepsCurrentEdit() {
     const auto expected = backend.timeline()->clips();
     QVERIFY(backend.projectDirty());
     const auto path = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("bad.omacut")));
-    QSignalSpy failed(&backend, &Backend::loadError);
+    QSignalSpy failed(&backend, &Backend::projectError);
     QSignalSpy loaded(&backend, &Backend::infoChanged);
     const QList<QByteArray> invalid = {
         "{",

@@ -263,7 +263,7 @@ bool Backend::loadProject(const QUrl &url) {
         return false;
     QString path;
     if (!isLocalAbsolutePath(url, &path)) {
-        emit loadError(tr("Only local project files can be opened."));
+        emit projectError(tr("Only local project files can be opened."));
         return false;
     }
     m_probing = true;
@@ -321,7 +321,7 @@ bool Backend::loadProject(const QUrl &url) {
                 guard->m_probing = false;
                 emit guard->busyChanged();
                 if (!error.isEmpty())
-                    emit guard->loadError(error);
+                    emit guard->projectError(error);
             }, Qt::QueuedConnection);
     });
     return true;
@@ -334,7 +334,7 @@ bool Backend::saveProject(const QUrl &url) {
     if (!isLocalAbsolutePath(url, &path)
         || QFileInfo(path).suffix().compare(QStringLiteral("omacut"), Qt::CaseInsensitive) != 0
         || isVideoPath(path)) {
-        emit loadError(tr("Choose a local .omacut file that is not a source video."));
+        emit projectError(tr("Choose a local .omacut file that is not a source video."));
         return false;
     }
     projectfile::Project project;
@@ -353,7 +353,7 @@ bool Backend::saveProject(const QUrl &url) {
         project.clips.append({mapping.at(clip.source), clip.in, clip.out});
     QString error;
     if (!projectfile::write(path, project, &error)) {
-        emit loadError(error);
+        emit projectError(error);
         return false;
     }
     m_projectUrl = url;

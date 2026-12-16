@@ -1219,11 +1219,14 @@ ApplicationWindow {
         function onFrameStepFailed(message) {
             win.showNotice(qsTr("Could not step to the frame: %1").arg(message));
         }
+        function onProjectError(message) {
+            win.showNotice(message);
+        }
         function onProjectSaved(path) {
             win.showNotice(qsTr("Project saved: %1").arg(path));
         }
         function onLoadError(message) {
-            win.showNotice(message);
+            win.showNotice(qsTr("Cannot open video: %1").arg(message));
         }
         function onExportReopenFailed() {
             win.showNotice(qsTr("Saved, but couldn't reopen it, so the clips no longer match the file."));
