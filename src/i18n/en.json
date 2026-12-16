@@ -95,5 +95,14 @@
   "Wait for the videos to finish loading before quitting.": "Wait for the videos to finish loading before quitting.",
   "The edit changed while the picker was open. Choose Open Project again.": "The edit changed while the picker was open. Choose Open Project again.",
   "Can't save: project video is missing or unreadable: %1": "Can't save: project video is missing or unreadable: %1",
-  "The edit changed while the picker was open. Choose Open Video again.": "The edit changed while the picker was open. Choose Open Video again."
+  "The edit changed while the picker was open. Choose Open Video again.": "The edit changed while the picker was open. Choose Open Video again.",
+  "Export video": "Export video",
+  "QuickCut projects (*.omacut)": "QuickCut projects (*.omacut)",
+  "MP4 video (*.mp4)": "MP4 video (*.mp4)",
+  "Video files (*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv *.3gp *.ogv)": "Video files (*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv *.flv *.3gp *.ogv)",
+  "All files (*)": "All files (*)",
+  "Choose a filename ending in .%1.": "Choose a filename ending in .%1.",
+  "Could not create a temporary export beside the output file.": "Could not create a temporary export beside the output file.",
+  "Could not write the temporary export filter graph.": "Could not write the temporary export filter graph.",
+  "This edit has too many input paths for one Windows export. Export it in smaller sections.": "This edit has too many input paths for one Windows export. Export it in smaller sections."
 }

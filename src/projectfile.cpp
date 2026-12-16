@@ -7,8 +7,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QHash>
 
 #include <cmath>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 namespace projectfile {
 namespace {
@@ -19,9 +24,56 @@ bool fail(QString *error, const QString &message) {
     return false;
 }
 
-bool localPath(const QString &path) {
-    return QDir::isAbsolutePath(path) && !path.startsWith("//") && !path.contains(QChar::Null);
+bool windowsDrivePath(const QString &path) {
+    return path.size() >= 3
+        && ((path[0] >= QLatin1Char('A') && path[0] <= QLatin1Char('Z'))
+            || (path[0] >= QLatin1Char('a') && path[0] <= QLatin1Char('z')))
+        && path[1] == QLatin1Char(':')
+        && (path[2] == QLatin1Char('/') || path[2] == QLatin1Char('\\'));
 }
+
+bool localPath(const QString &path) {
+    if (path.contains(QChar::Null) || path.startsWith("//"))
+        return false;
+#ifdef Q_OS_WIN
+    // Absolute drive paths only: reject UNC, drive-relative and device paths.
+    return windowsDrivePath(path) && !path.mid(2).contains(QLatin1Char(':'));
+#else
+    return path.startsWith('/') && QDir::isAbsolutePath(path);
+#endif
+}
+
+#ifdef Q_OS_WIN
+bool exactPortableSpelling(const QDir &root, const QString &relative, QHash<QString, bool> &cache) {
+    QString prefix = root.absolutePath();
+    for (const auto &component : relative.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        prefix += QLatin1Char('/') + component;
+        const auto known = cache.constFind(prefix);
+        if (known != cache.cend()) {
+            if (!known.value())
+                return false;
+            continue;
+        }
+        if (component.endsWith(QLatin1Char('.')) || component.endsWith(QLatin1Char(' '))
+            || component.contains(QLatin1Char('?')) || component.contains(QLatin1Char('*')))
+            return false;
+        const auto directoryEntry = QDir::toNativeSeparators(prefix).toStdWString();
+        WIN32_FIND_DATAW info{};
+        const HANDLE found = FindFirstFileW(directoryEntry.c_str(), &info);
+        if (found == INVALID_HANDLE_VALUE) {
+            // A truly missing path will receive Backend's usual missing-video
+            // error, without walking the rest of unavailable subdirectories.
+            return !QFileInfo::exists(prefix);
+        }
+        FindClose(found);
+        const bool exact = QString::fromWCharArray(info.cFileName) == component;
+        cache.insert(prefix, exact);
+        if (!exact)
+            return false;
+    }
+    return true;
+}
+#endif
 
 bool valid(const Project &p) {
     if (p.sources.isEmpty() || p.clips.isEmpty())
@@ -55,14 +107,42 @@ bool read(const QString &path, Project *result, QString *error, QString *resolve
 
     Project p;
     const QDir dir = QFileInfo(target).absoluteDir();
+#ifdef Q_OS_WIN
+    QHash<QString, QString> portableNames;
+    QHash<QString, bool> checkedSpelling;
+#endif
     for (const auto &value : root.value("sources").toArray()) {
-        const QString name = value.toString();
+        const QString stored = value.toString();
+        const QString name = QDir::fromNativeSeparators(stored);
         if (!value.isString() || name.isEmpty() || name.startsWith("//")
             || name.contains(QChar::Null))
             return fail(error, QStringLiteral("Invalid source path in project."));
-        // Linux permits leading colons in filenames; Qt interprets them as resources.
-        const bool absolute = QDir::isAbsolutePath(name) && !name.startsWith(':');
-        p.sources.append(QDir::cleanPath(absolute ? name : dir.absolutePath() + '/' + name));
+#ifdef Q_OS_WIN
+        const bool absolute = windowsDrivePath(name);
+        const bool foreign = name.startsWith('/') || (!absolute
+            && (name.contains(QLatin1Char(':')) || stored.contains(QLatin1Char('\\'))));
+#else
+        const bool absolute = name.startsWith('/');
+        const bool foreign = windowsDrivePath(name);
+#endif
+        if (foreign)
+            return fail(error, QStringLiteral("A source uses a path from another computer: %1. Keep the project and videos together in one folder.").arg(name));
+        const auto cleaned = QDir::cleanPath(name);
+        if (!absolute && (cleaned == QStringLiteral("..") || cleaned.startsWith("../")))
+            return fail(error, QStringLiteral("A relative source leaves the project folder: %1").arg(name));
+        const auto resolved = absolute ? cleaned : dir.filePath(cleaned);
+#ifdef Q_OS_WIN
+        if (!absolute && !exactPortableSpelling(dir, cleaned, checkedSpelling))
+            return fail(error, QStringLiteral("A project source has a different filename on this computer: %1").arg(name));
+        // A case-insensitive sync destination can collapse two distinct Linux
+        // sources. Don't silently edit the same footage twice in that case.
+        const auto key = resolved.toCaseFolded();
+        const auto prior = portableNames.constFind(key);
+        if (prior != portableNames.cend() && prior.value() != resolved)
+            return fail(error, QStringLiteral("Project sources differ only by capitalization: %1 and %2.").arg(prior.value(), resolved));
+        portableNames.insert(key, resolved);
+#endif
+        p.sources.append(resolved);
     }
     for (const auto &value : root.value("clips").toArray()) {
         const auto clip = value.toObject();
@@ -102,10 +182,14 @@ bool write(const QString &path, const Project &p, QString *error, QString *resol
         // Compare physical parent directories, without dereferencing the
         // media filename itself if the project deliberately points to a link.
         const QString local = parent.isEmpty() ? source : QDir(parent).filePath(media.fileName());
-        QString relative = dir.relativeFilePath(local);
-        if (relative.startsWith(':'))
+        QString relative = QDir::fromNativeSeparators(dir.relativeFilePath(local));
+#ifndef Q_OS_WIN
+        // A Linux file or directory may literally start with a colon or
+        // drive-like component. Escape only these Linux-relative names.
+        if (relative.startsWith(':') || windowsDrivePath(relative))
             relative.prepend(QStringLiteral("./"));
-        sources.append(relative != QStringLiteral("..") && !relative.startsWith("../")
+#endif
+        sources.append(!QDir::isAbsolutePath(relative) && relative != QStringLiteral("..") && !relative.startsWith("../")
                            ? relative : source);
     }
     for (const auto &clip : p.clips)

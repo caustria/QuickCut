@@ -1,6 +1,6 @@
 # QuickCut
 
-QuickCut is a maintained fork of [OmaCut](https://github.com/omacom/omacut), a lightweight video editor for Linux and Omarchy. It adds editable project saves and improves timeline responsiveness and export memory use on lower-spec hardware.
+QuickCut is a maintained fork of [OmaCut](https://github.com/omacom/omacut), a lightweight video editor for Linux, Omarchy, and Windows. It adds editable project saves and improves timeline responsiveness and export memory use on lower-spec hardware.
 
 A dead-simple video editor. Open a video, trim either end, split it into clips and cut pieces out, add more videos and put the clips in any order, preview the result, and export. On Omarchy, the interface follows your theme's accent color.
 
@@ -62,7 +62,7 @@ Build on Linux and run `./build/quickcut`. To install QuickCut alongside the ups
 cmake --install build --prefix "$HOME/.local"
 ```
 
-Make sure `~/.local/bin` is on your PATH for the launcher. The upstream Omarchy package is not QuickCut. Windows can host the Git checkout, but this fork targets Linux and relies on Linux desktop portals.
+Make sure `~/.local/bin` is on your PATH for the launcher. The upstream Omarchy package is not QuickCut. See the Windows section below for a native x64 build.
 
 ## Requirements
 
@@ -82,6 +82,36 @@ bin/build
 This produces `build/quickcut`.
 
 Requirements: a C++17 compiler, `cmake`, and Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-multimedia`). The Arch-based CI workflow lists the full build and test dependencies.
+
+## Windows (x64)
+
+Build using Qt 6 with Qt Multimedia and the MSVC x64 kit, Visual Studio Build Tools
+with the C++ workload, CMake, Ninja, and a self-contained Windows FFmpeg build (9.1 tested) with `ffmpeg.exe`
+and `ffprobe.exe`. In an x64 Visual Studio Developer PowerShell:
+
+```powershell
+.\bin\build-windows.ps1 -QtRoot C:\Qt\6.10.3\msvc2022_64 -FFmpegBin C:\path\to\ffmpeg\bin -Test -Deploy
+```
+
+Open `build/Windows-App/quickcut.exe`. Keep the surrounding Qt files and `tools/`
+directory with it. This is a local build, not a signed installer or redistributable.
+The Windows app uses Windows file dialogs; the Linux build still uses the desktop
+portal. The same keyboard shortcuts apply.
+
+## Editing one project on Windows and Linux
+
+Put the `.omacut` file at the **root of the shared project folder** and put all
+source videos beside it or below it (for example, `media/`). QuickCut writes
+relative paths for those sources so both machines can mount the folder anywhere.
+This is still the same version-1 `.omacut` format. Files outside the project
+folder keep machine-specific absolute paths; move those sources into the shared
+tree before editing, rather than expecting another machine to find them.
+
+Use filenames valid on both platforms, preserve capitalization and the relative
+layout, and make sure the sync app has downloaded the actual footage, not just
+placeholders. Save and wait for sync before switching machines. Don't edit the
+same project on both machines at once; QuickCut doesn't merge simultaneous edits.
+Keep shared projects and footage out of the public Git checkout.
 
 ## Test
 

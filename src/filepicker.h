@@ -11,6 +11,8 @@ public:
     explicit FilePicker(QObject *parent = nullptr) : QObject(parent) {}
     virtual ~FilePicker() = default;
 
+    // Linux can supersede a pending portal request; Windows dialogs retain ownership.
+    virtual bool pending() const { return false; }
     virtual void openVideo() = 0;
     virtual void openProject() = 0;
     virtual void saveProject(const QUrl &suggestedUrl) = 0;

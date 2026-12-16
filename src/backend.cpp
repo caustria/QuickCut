@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QTemporaryFile>
+#include <QTemporaryDir>
 #include <QThreadPool>
 #include <QTimer>
 #include <QVariantMap>
@@ -19,11 +20,21 @@
 #include <utility>
 
 #include "filepicker.h"
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include "windowsfilepicker.h"
+#else
 #include "portalfilepicker.h"
+#endif
 #include "projectfile.h"
 #include "thumbprovider.h"
 
 namespace {
+struct ExportScratch : QObject {
+    explicit ExportScratch(const QString &pattern) : directory(pattern) {}
+    QTemporaryDir directory;
+};
+
 QString mp4PathFor(const QString &path) {
     const QFileInfo file(path);
     if (file.suffix().compare(QStringLiteral("mp4"), Qt::CaseInsensitive) == 0)
@@ -36,9 +47,16 @@ QString mp4PathFor(const QString &path) {
 }
 
 bool replaceWithTemp(const QString &tmpPath, const QString &outPath) {
+#ifdef Q_OS_WIN
+    const auto source = QDir::toNativeSeparators(tmpPath).toStdWString();
+    const auto target = QDir::toNativeSeparators(outPath).toStdWString();
+    return MoveFileExW(source.c_str(), target.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
     const QByteArray tmpName = QFile::encodeName(tmpPath);
     const QByteArray outName = QFile::encodeName(outPath);
     return std::rename(tmpName.constData(), outName.constData()) == 0;
+#endif
 }
 
 // Rejects non-local schemes, relative paths (which ffprobe could read as
@@ -75,7 +93,11 @@ double resolveStepTarget(const QList<double> &times, const edit::Clip &clip,
 }
 
 Backend::Backend(ThumbProvider *provider, QObject *parent)
+#ifdef Q_OS_WIN
+    : Backend(provider, new WindowsFilePicker(), parent) {}
+#else
     : Backend(provider, new PortalFilePicker(), parent) {}
+#endif
 
 Backend::Backend(ThumbProvider *provider, FilePicker *filePicker, QObject *parent)
     : QObject(parent), m_provider(provider), m_filePicker(filePicker) {
@@ -152,8 +174,14 @@ bool Backend::isVideoPath(const QString &path) const {
     const QString canonical = target.canonicalFilePath();
     for (const Video &video : m_videos) {
         const QFileInfo source(video.info.path);
-        if (normalized(source) == absolute
-            || (!canonical.isEmpty() && source.canonicalFilePath() == canonical))
+#ifdef Q_OS_WIN
+        constexpr auto fileCase = Qt::CaseInsensitive;
+#else
+        constexpr auto fileCase = Qt::CaseSensitive;
+#endif
+        if (normalized(source).compare(absolute, fileCase) == 0
+            || (!canonical.isEmpty()
+                && source.canonicalFilePath().compare(canonical, fileCase) == 0))
             return true;
     }
     return false;
@@ -421,14 +449,14 @@ bool Backend::saveProject(const QUrl &url) {
 }
 
 void Backend::openProjectDialog() {
-    if (!busy()) {
+    if (!busy() && !m_filePicker->pending()) {
         m_openProjectRevision = m_editRevision;
         m_filePicker->openProject();
     }
 }
 
 void Backend::saveProjectDialog(bool saveAs) {
-    if (busy() || m_timeline.clips().isEmpty())
+    if (busy() || m_filePicker->pending() || m_timeline.clips().isEmpty())
         return;
     if (!saveAs && !m_projectUrl.isEmpty()) {
         saveProject(m_projectUrl);
@@ -488,7 +516,7 @@ bool Backend::addVideos(const QVariantList &urls, double t) {
 }
 
 void Backend::openVideoDialog() {
-    if (busy())
+    if (busy() || m_filePicker->pending())
         return;
     m_openVideoRevision = m_editRevision;
     m_adding = false;
@@ -496,7 +524,7 @@ void Backend::openVideoDialog() {
 }
 
 void Backend::addVideoDialog(double t) {
-    if (busy())
+    if (busy() || m_filePicker->pending())
         return;
     m_openVideoRevision = m_editRevision; // Add opens as replacement in an empty editor.
     m_adding = !m_videos.isEmpty();
@@ -505,7 +533,7 @@ void Backend::addVideoDialog(double t) {
 }
 
 void Backend::exportDialog() {
-    if (m_videos.isEmpty())
+    if (busy() || m_filePicker->pending() || m_videos.isEmpty())
         return;
 
     m_exportDialogClips = m_timeline.clips();
@@ -730,17 +758,69 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
         return;
     }
 
+    // A private directory beside the target keeps every temporary on the
+    // destination volume without reserving or deleting a user-visible name.
+    auto scratch = std::make_unique<ExportScratch>(QFileInfo(outPath).dir()
+                                     .filePath(QStringLiteral(".quickcut-export-XXXXXX")));
+    if (!scratch->directory.isValid()) {
+        emit exportFailed(tr("Could not create a temporary export beside the output file."));
+        return;
+    }
+    const QString tmpPath = scratch->directory.filePath(QStringLiteral("video.mp4"));
+    const ffmpeg::VideoInfo &frame = m_videos[frameSource].info;
+    QStringList args = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height, scaleHeight);
+
+#ifdef Q_OS_WIN
+    // CreateProcessW includes the graph in its 32767 UTF-16 code-unit limit.
+    // Keep short commands unchanged. For longer ones, FFmpeg 9.1 reads the
+    // value of -filter_complex from a UTF-8 file via its -/option syntax.
+    const auto estimatedLength = [&] {
+        // QProcess quotes whitespace and escapes embedded quotes. Count
+        // UTF-16 code units, including separators and the final NUL.
+        qsizetype size = ffmpegBin.size() + (ffmpegBin.contains(QLatin1Char(' ')) ? 2 : 0) + 1;
+        for (const auto &arg : args) {
+            size += arg.size() + 1;
+            if (arg.isEmpty() || arg.contains(QLatin1Char(' ')) || arg.contains(QLatin1Char('\t')))
+                size += 2;
+            qsizetype slashes = 0;
+            for (const QChar ch : arg) {
+                if (ch == QLatin1Char('\\')) {
+                    ++slashes;
+                } else {
+                    if (ch == QLatin1Char('"'))
+                        size += 1 + slashes;
+                    slashes = 0;
+                }
+            }
+        }
+        return size;
+    };
+    if (estimatedLength() > 30000) {
+        const auto graphIndex = args.indexOf(QStringLiteral("-filter_complex"));
+        if (graphIndex >= 0 && graphIndex + 1 < args.size()) {
+            QFile graph(scratch->directory.filePath(QStringLiteral("filters.txt")));
+            const auto data = args.at(graphIndex + 1).toUtf8();
+            if (!graph.open(QIODevice::WriteOnly) || graph.write(data) != data.size() || !graph.flush()) {
+                emit exportFailed(tr("Could not write the temporary export filter graph."));
+                return;
+            }
+            args[graphIndex] = QStringLiteral("-/filter_complex");
+            args[graphIndex + 1] = graph.fileName();
+        }
+        if (estimatedLength() > 32767) {
+            emit exportFailed(tr("This edit has too many input paths for one Windows export. Export it in smaller sections."));
+            return;
+        }
+    }
+#endif
+
     setBusy(true);
     setStatus(tr("Exporting %1%").arg(0));
-
-    // Encode to a sibling temp file and atomically replace the target only after
-    // success, so failed/cancelled exports preserve any existing file.
-    const QString tmpPath = outPath + QStringLiteral(".omacut-part.mp4");
-    QFile::remove(tmpPath);
-    const ffmpeg::VideoInfo &frame = m_videos[frameSource].info;
-    const QStringList args = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height, scaleHeight);
-
     auto *proc = new QProcess(this);
+    // QProcess's destructor tears down the child before QObject destroys
+    // its children. Backend disconnections don't release this ownership.
+    scratch->setParent(proc);
+    scratch.release();
     auto completed = std::make_shared<bool>(false);
 
     // ffmpeg -progress writes key=value blocks to stdout as it encodes;

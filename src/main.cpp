@@ -1,6 +1,10 @@
 // QuickCut — a dead-simple video editor: cut, split and join clips from your videos. Qt Quick UI, ffmpeg cuts.
 
+#ifdef _WIN32
+#include <QApplication>
+#else
 #include <QGuiApplication>
+#endif
 #include <QFileInfo>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -14,6 +18,7 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+#ifdef Q_OS_LINUX
     // Qt's ffmpeg backend falls through to Vulkan video when VA-API is missing,
     // and on GPUs without Vulkan decode queues it then picks ffmpeg's hwaccel-only
     // av1 decoder and never falls back to dav1d, leaving the preview black. Stick
@@ -24,13 +29,19 @@ int main(int argc, char *argv[]) {
         qputenv("QT_FFMPEG_DECODING_HW_DEVICE_TYPES",
                 QFileInfo::exists("/sys/module/nvidia") ? "cuda" : "vaapi,cuda");
 
+#endif
+
     // Exports run through the ffmpeg CLI, so Qt never encodes. Without this, Qt
     // probes every hardware encoder backend when it loads, which takes about two
     // seconds before the window appears on some GPUs (Vulkan alone takes ~0.9s).
     if (!qEnvironmentVariableIsSet("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES"))
         qputenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", "none");
 
+#ifdef Q_OS_WIN
+    QApplication app(argc, argv);
+#else
     QGuiApplication app(argc, argv);
+#endif
     app.setApplicationName("QuickCut");
     app.setApplicationDisplayName("QuickCut");
 

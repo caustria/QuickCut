@@ -168,3 +168,29 @@ The bench used the actual final command builder under CPU affinity. Each
 fixture's default and budgeted MP4s were byte-identical. Wall time ranged
 from about 7% faster to 1.4% slower in these runs; use the change for memory
 headroom, not a guarantee of faster exports.
+
+## Windows port verification
+
+The Windows port was built and staged locally as x64 Release with MSVC 2022,
+Qt 6.10.3, and FFmpeg 9.1. Three Astra High reviews (base audit, port
+correctness, and final performance/regression pass) informed the changes.
+The deployed app opened a transferred project without Qt or FFmpeg on PATH.
+
+- Windows native test run: 107 passed, 0 failed, 11 POSIX-only cases skipped.
+  Windows-specific cases covered Unicode overwrite, failed/aborted export
+  preservation, a 120-cut export using a filter file, non-overlapping picker
+  requests, different-drive paths, and case-mismatched decoy media.
+- Linux cloud: the suite before the Windows-only final command/staging tweaks
+  had the same four failures as the public base under the same sandbox
+  (two synthetic drops, quit-during-export UI, and an unavailable D-Bus test
+  socket). Focused project, export, catalog, and picker tests passed.
+- A generated two-source project with nested Unicode filenames moved from
+  Windows to Linux. A trim changed on Linux, and Windows reopened and exported
+  the Linux-written version with the new trim intact. Both sides wrote the
+  same v1 relative source strings. The test used moved local copies, not a
+  particular sync provider or the Omarchy laptop.
+- The previous small-machine tuning is retained. A Windows four-logical-CPU
+  thumbnail sample gave identical JPEGs, but this particular fixture did
+  not run faster with the inherited cap (median 758 ms uncapped and 793 ms
+  capped). No new Windows-wide speedup is claimed. The filter-file fallback
+  fixes an export launch limit without changing encoding quality.

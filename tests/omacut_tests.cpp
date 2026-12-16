@@ -1,9 +1,13 @@
 #include <QtTest>
 
+#ifdef Q_OS_WIN
+#include <QApplication>
+#else
 #include <QDBusConnection>
 #include <QDBusContext>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
+#endif
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
@@ -14,6 +18,7 @@
 #include <QFile>
 #include <QImage>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -34,11 +39,15 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#ifndef Q_OS_WIN
 #include "portalfilepicker.h"
+#endif
+#include "projectfile.h"
 #include "theme.h"
 #include "thumbprovider.h"
 #include "translator.h"
 
+#ifndef Q_OS_WIN
 // A fake org.freedesktop.portal.Request: only Close() matters here.
 class FakePortalRequest : public QObject {
     Q_OBJECT
@@ -92,12 +101,16 @@ public slots:
     }
 };
 
+#endif
+
 class FakeFilePicker : public FilePicker {
     Q_OBJECT
 
 public:
     int openCount = 0;
     int exportCount = 0;
+    bool hasPending = false;
+    bool pending() const override { return hasPending; }
     QUrl lastSuggestedUrl;
     QList<int> lastScaleHeights;
 
@@ -348,6 +361,11 @@ private slots:
     void openDialogDelegatesToFilePicker();
     void pickerSelectionLoadsVideo();
     void projectReopensAndKeepsCuts();
+    void portableProjectUsesSlashRelativePaths();
+    void portableProjectExchange();
+    void overlappingPickerPreservesAddContext();
+    void windowsProjectAvoidsDecoyAndPreservesExternalPath();
+    void windowsManyCutsExport();
     void badProjectKeepsCurrentEdit();
     void projectPickerSeparatesSaveFromExport();
     void qmlProjectShortcutsAndDirtyPrompt();
@@ -522,7 +540,12 @@ QString BackendTests::formatName(const QString &path) const {
 // Drop an "ffmpeg" into dirPath that always fails to start (its shebang points
 // nowhere), for tests that prepend dirPath to PATH.
 bool BackendTests::installBrokenFfmpeg(const QString &dirPath) {
-    QFile fake(QDir(dirPath).filePath(QStringLiteral("ffmpeg")));
+#ifdef Q_OS_WIN
+    const QString executable = QStringLiteral("ffmpeg.exe");
+#else
+    const QString executable = QStringLiteral("ffmpeg");
+#endif
+    QFile fake(QDir(dirPath).filePath(executable));
     if (!fake.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return false;
     fake.write("#!/definitely/missing/omacut-ffmpeg\n");
@@ -730,6 +753,9 @@ void BackendTests::probeReadsStreamedWebmAndSkipsCoverArt() {
 }
 
 void BackendTests::probeFallsBackPastNaDuration() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     QTemporaryDir pathDir;
     QVERIFY(pathDir.isValid());
     const QString fakeFfprobe = pathDir.filePath(QStringLiteral("ffprobe"));
@@ -750,6 +776,224 @@ void BackendTests::probeFallsBackPastNaDuration() {
     QVERIFY2(info.ok, qPrintable(info.error));
     QCOMPARE(info.duration, 2.5);
     QCOMPARE(info.start, 0.0);
+}
+
+void BackendTests::portableProjectUsesSlashRelativePaths() {
+    QTemporaryDir first;
+    QTemporaryDir other;
+    QVERIFY(first.isValid() && other.isValid());
+    const QString portable = QStringLiteral("media/rushes/Ångström 日本 01.mp4");
+    QVERIFY(QDir(first.path()).mkpath(QStringLiteral("media/rushes")));
+    QVERIFY(QDir(other.path()).mkpath(QStringLiteral("media/rushes")));
+    const auto source = first.filePath(portable);
+    QVERIFY(QFile::copy(videoUrl().toLocalFile(), source));
+    QVERIFY(QFile::copy(source, other.filePath(portable)));
+    projectfile::Project before;
+    before.sources = {source};
+    before.clips = {{0, 0.125, 0.75}};
+    QString error;
+    const auto path = first.filePath(QStringLiteral("QuickCut test.omacut"));
+    QVERIFY2(projectfile::write(path, before, &error), qPrintable(error));
+    QFile json(path);
+    QVERIFY(json.open(QIODevice::ReadOnly));
+    const auto contents = QJsonDocument::fromJson(json.readAll()).object();
+    json.close();
+    QCOMPARE(contents.value("format").toString(), QStringLiteral("omacut"));
+    QCOMPARE(contents.value("version").toInt(), 1);
+    QCOMPARE(contents.value("sources").toArray().at(0).toString(), portable);
+    const auto moved = other.filePath(QStringLiteral("QuickCut moved.omacut"));
+    QVERIFY(QFile::copy(path, moved));
+    projectfile::Project loaded;
+    QVERIFY2(projectfile::read(moved, &loaded, &error), qPrintable(error));
+    QCOMPARE(loaded.sources, QStringList{QFileInfo(other.filePath(portable)).canonicalFilePath()});
+    QCOMPARE(loaded.clips, before.clips);
+
+    QFile invalid(moved);
+    QVERIFY(invalid.open(QIODevice::WriteOnly | QIODevice::Truncate));
+#ifdef Q_OS_WIN
+    const QString incompatible = QStringLiteral("/tmp/linux-only.mp4");
+#else
+    const QString incompatible = QStringLiteral("Z:/Windows-only.mp4");
+#endif
+    auto changed = contents;
+    changed.insert("sources", QJsonArray{incompatible});
+    QVERIFY(invalid.write(QJsonDocument(changed).toJson()) > 0);
+    invalid.close();
+    QVERIFY(!projectfile::read(moved, &loaded, &error));
+    QVERIFY(error.contains(incompatible));
+}
+
+void BackendTests::portableProjectExchange() {
+    // Optional interop fixture: each native test executable reads the exact
+    // other platform's bytes from a local copy and saves its own v1 result.
+    const auto input = qEnvironmentVariable("QUICKCUT_EXCHANGE_INPUT");
+    const auto output = qEnvironmentVariable("QUICKCUT_EXCHANGE_OUTPUT");
+    if (input.isEmpty() || output.isEmpty())
+        QSKIP("Cross-platform fixture not configured");
+    const auto inputUrl = QUrl::fromLocalFile(input);
+    const auto outputUrl = QUrl::fromLocalFile(output);
+    QVERIFY(QFileInfo(input).absolutePath() == QFileInfo(output).absolutePath());
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QSignalSpy errors(&backend, &Backend::projectError);
+    QVERIFY(backend.loadProject(inputUrl));
+    waitForProbe(backend);
+    QVERIFY2(errors.isEmpty(), errors.isEmpty() ? "" : qPrintable(errors.first().first().toString()));
+    QVERIFY(backend.videoList().size() == 2);
+    QCOMPARE(backend.timeline()->clips().size(), 3);
+    const bool makeEdit = qEnvironmentVariableIsSet("QUICKCUT_EXCHANGE_EDIT");
+    if (makeEdit)
+        backend.timeline()->setClip(1, 0.15, 0.75);
+    QVERIFY(backend.saveProject(outputUrl));
+    projectfile::Project original, saved;
+    QString error;
+    QVERIFY2(projectfile::read(input, &original, &error), qPrintable(error));
+    QVERIFY2(projectfile::read(output, &saved, &error), qPrintable(error));
+    QCOMPARE(saved.sources, original.sources);
+    auto wanted = original.clips;
+    if (makeEdit)
+        wanted[1] = {1, 0.15, 0.75};
+    QCOMPARE(saved.clips, wanted);
+    auto storedPaths = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly)
+            ? QJsonDocument::fromJson(file.readAll()).object().value("sources").toArray()
+            : QJsonArray{};
+    };
+    QCOMPARE(storedPaths(output), storedPaths(input));
+    // Exercise the application's real Unicode FFmpeg output and overwrite
+    // path (preserving the nearby input media).
+    QTemporaryDir exportDir;
+    QVERIFY(exportDir.isValid());
+    const auto destination = exportDir.filePath(QStringLiteral("Vérification 日本.mp4"));
+    QFile previous(destination);
+    QVERIFY(previous.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(previous.write("old export"), 10);
+    previous.close();
+    QSignalSpy done(&backend, &Backend::exportDone);
+    QSignalSpy failed(&backend, &Backend::exportFailed);
+    backend.exportClips(QUrl::fromLocalFile(destination), backend.timeline()->clips());
+    QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() || !failed.isEmpty(), 30000);
+    QVERIFY2(failed.isEmpty(), failed.isEmpty() ? "" : qPrintable(failed.first().first().toString()));
+    const auto info = ffmpeg::probe(destination);
+    QVERIFY2(info.ok, qPrintable(info.error));
+    double expectedDuration = 0;
+    for (const auto &clip : saved.clips)
+        expectedDuration += clip.out - clip.in;
+    QVERIFY(qAbs(info.duration - expectedDuration) < 0.16);
+}
+
+void BackendTests::overlappingPickerPreservesAddContext() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    backend.addVideoDialog(0.5);
+    picker->hasPending = true;
+    backend.openVideoDialog();
+    backend.openProjectDialog();
+    backend.exportDialog();
+    QCOMPARE(picker->openCount, 1);
+    QCOMPARE(picker->projectOpenCount, 0);
+    QCOMPARE(picker->exportCount, 0);
+    picker->hasPending = false;
+    emit picker->openSelected(videoUrl());
+    waitForProbe(backend);
+    QCOMPARE(backend.videoList().size(), 2);
+}
+
+void BackendTests::windowsProjectAvoidsDecoyAndPreservesExternalPath() {
+#ifndef Q_OS_WIN
+    QSKIP("Windows path semantics");
+#else
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QVERIFY(QFile::copy(videoUrl().toLocalFile(), dir.filePath("take.mp4")));
+    const auto path = dir.filePath("test.omacut");
+    const QString otherDrive = dir.path().startsWith("Z:", Qt::CaseInsensitive)
+        ? QStringLiteral("Y:/External/clip.mp4") : QStringLiteral("Z:/External/clip.mp4");
+    projectfile::Project source;
+    source.sources = {otherDrive};
+    source.clips = {{0, 0.125, 0.75}};
+    QString error;
+    QVERIFY2(projectfile::write(path, source, &error), qPrintable(error));
+    projectfile::Project loaded;
+    QVERIFY2(projectfile::read(path, &loaded, &error), qPrintable(error));
+    QCOMPARE(loaded.sources, source.sources);
+
+    QFile json(path);
+    QVERIFY(json.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QVERIFY(json.write(R"({"format":"omacut","version":1,"sources":["Take.mp4"],"clips":[{"source":0,"in":0.125,"out":0.75}]})") > 0);
+    json.close();
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    QSignalSpy rejected(&backend, &Backend::projectError);
+    const auto kept = backend.timeline()->clips();
+    QVERIFY(backend.loadProject(QUrl::fromLocalFile(path)));
+    waitForProbe(backend);
+    QCOMPARE(rejected.count(), 1);
+    QVERIFY(rejected.first().first().toString().contains("Take.mp4"));
+    QCOMPARE(backend.timeline()->clips(), kept);
+#endif
+}
+
+void BackendTests::windowsManyCutsExport() {
+#ifndef Q_OS_WIN
+    QSKIP("Windows process command-line limit");
+#else
+    if (!qEnvironmentVariableIsSet("QUICKCUT_EXCHANGE_INPUT"))
+        QSKIP("Cross-platform fixture not configured");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto input = qEnvironmentVariable("QUICKCUT_EXCHANGE_INPUT");
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.loadProject(QUrl::fromLocalFile(input)));
+    waitForProbe(backend);
+    QCOMPARE(backend.videoList().size(), 2);
+    edit::Clips cuts;
+    for (int i = 0; i < 120; ++i)
+        cuts.append({i % 2, 0.25, 0.5});
+    const auto dest = dir.filePath("many.mp4");
+    const auto neighbor = dest + QStringLiteral(".omacut-part.mp4");
+    QFile oldPart(neighbor);
+    QVERIFY(oldPart.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QVERIFY(oldPart.write("keep me") > 0);
+    oldPart.close();
+    QSignalSpy done(&backend, &Backend::exportDone), failed(&backend, &Backend::exportFailed);
+    backend.exportClips(QUrl::fromLocalFile(dest), cuts);
+    const auto scratch = QDir(dir.path()).entryList({".quickcut-export-*"}, QDir::Dirs | QDir::Hidden);
+    QCOMPARE(scratch.size(), 1);
+    QVERIFY(QFileInfo::exists(dir.filePath(scratch.first() + "/filters.txt")));
+    QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() || !failed.isEmpty(), 90000);
+    QVERIFY2(failed.isEmpty(), failed.isEmpty() ? "" : qPrintable(failed.first().first().toString()));
+    const auto info = ffmpeg::probe(dest);
+    QVERIFY2(info.ok, qPrintable(info.error));
+    QVERIFY(info.audio);
+    QVERIFY2(qAbs(info.duration - 30.0) < 0.5, qPrintable(QString::number(info.duration)));
+    QVERIFY(oldPart.open(QIODevice::ReadOnly));
+    QCOMPARE(oldPart.readAll(), QByteArray("keep me"));
+    QTRY_VERIFY(QDir(dir.path()).entryList({".quickcut-export-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+    // Start another real 120-cut encode, then close the backend immediately
+    // while the child owns its scratch. Keep the previous finished export.
+    QFile prev(dest);
+    QVERIFY(prev.open(QIODevice::ReadOnly));
+    const QByteArray before = prev.readAll();
+    prev.close();
+    auto closing = std::make_unique<Backend>(&provider, new FakeFilePicker);
+    QVERIFY(closing->loadProject(QUrl::fromLocalFile(input)));
+    waitForProbe(*closing);
+    closing->exportClips(QUrl::fromLocalFile(dest), cuts);
+    QVERIFY(closing->busy());
+    closing.reset();
+    QTRY_VERIFY(QDir(dir.path()).entryList({".quickcut-export-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+    QVERIFY(prev.open(QIODevice::ReadOnly));
+    QCOMPARE(prev.readAll(), before);
+
+#endif
 }
 
 void BackendTests::projectReopensAndKeepsCuts() {
@@ -968,6 +1212,9 @@ void BackendTests::videoPickerRejectsStaleReplacement() {
 }
 
 void BackendTests::projectBesideMediaSurvivesDirectoryAliasMove() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX directory symlink fixture");
+#endif
     QTemporaryDir parent;
     QVERIFY(parent.isValid());
     const QString original = parent.filePath(QStringLiteral("original"));
@@ -990,6 +1237,9 @@ void BackendTests::projectBesideMediaSurvivesDirectoryAliasMove() {
 }
 
 void BackendTests::projectProbesEachPhysicalSourceOnlyOnce() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString realProbe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
@@ -1013,7 +1263,7 @@ exec "$OMACUT_REAL_PROBE" "$@"
     QCOMPARE(project.write(json), json.size());
     project.close();
     EnvVarGuard pathGuard("PATH"), logGuard("OMACUT_PROBE_LOG"), toolGuard("OMACUT_REAL_PROBE");
-    qputenv("PATH", QFile::encodeName(dir.path()) + ':' + qgetenv("PATH"));
+    qputenv("PATH", QFile::encodeName(dir.path()) + QDir::listSeparator().toLatin1() + qgetenv("PATH"));
     qputenv("OMACUT_PROBE_LOG", QFile::encodeName(dir.filePath("log")));
     qputenv("OMACUT_REAL_PROBE", QFile::encodeName(realProbe));
 
@@ -1098,6 +1348,9 @@ void BackendTests::failedProjectSavePreservesExistingFile() {
 }
 
 void BackendTests::projectLinksAndColonPathsReopen() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     QTemporaryDir projectFolder, linkFolder;
     QVERIFY(projectFolder.isValid() && linkFolder.isValid());
     const QString source = QDir::cleanPath(projectFolder.filePath(QStringLiteral("./:intro.mp4")));
@@ -1130,6 +1383,9 @@ void BackendTests::projectLinksAndColonPathsReopen() {
 }
 
 void BackendTests::probeRunsOffTheUiThread() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     // A slow ffprobe (a streamed file with no header duration is the real
     // case) must not freeze the caller: load() accepts, busy() reports the
     // probe in flight, and the refusal arrives later as a signal.
@@ -1186,6 +1442,9 @@ void BackendTests::thumbProviderServesAndCachesFrames() {
 }
 
 void BackendTests::thumbProviderStopsBlockedJobs() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     const QString sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
     QVERIFY2(!sleepBin.isEmpty(), "sleep is available");
 
@@ -1217,6 +1476,9 @@ void BackendTests::thumbProviderStopsBlockedJobs() {
 }
 
 void BackendTests::thumbProviderCancelsRunningJobs() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     const QString sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
     QVERIFY2(!sleepBin.isEmpty(), "sleep is available");
 
@@ -1911,12 +2173,13 @@ void BackendTests::exportStartFailureClearsBusy() {
     QVERIFY(installBrokenFfmpeg(pathDir.path()));
 
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()) + ':' + qgetenv("PATH"));
+    qputenv("PATH", QFile::encodeName(pathDir.path()) + QDir::listSeparator().toLatin1() + qgetenv("PATH"));
 
     backend.exportClips(QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("failed.mp4"))),
                         wholeVideo(1.0));
 
-    QVERIFY(backend.busy());
+    // Windows can report FailedToStart synchronously from QProcess::start.
+    QVERIFY(backend.busy() || failedSpy.count() == 1);
     QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 1, 5000);
     QVERIFY(!backend.busy());
     QVERIFY(backend.status().isEmpty());
@@ -1949,7 +2212,7 @@ void BackendTests::failedExportPreservesExistingFile() {
     QVERIFY(installBrokenFfmpeg(pathDir.path()));
 
     EnvVarGuard pathGuard("PATH");
-    qputenv("PATH", QFile::encodeName(pathDir.path()) + ':' + qgetenv("PATH"));
+    qputenv("PATH", QFile::encodeName(pathDir.path()) + QDir::listSeparator().toLatin1() + qgetenv("PATH"));
 
     backend.exportClips(QUrl::fromLocalFile(outPath), wholeVideo(1.0));
     QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 1, 5000);
@@ -1959,9 +2222,13 @@ void BackendTests::failedExportPreservesExistingFile() {
     QVERIFY(check.open(QIODevice::ReadOnly));
     QCOMPARE(check.readAll(), original);
     QVERIFY(!QFileInfo::exists(outPath + QStringLiteral(".omacut-part.mp4")));
+    QTRY_VERIFY(QFileInfo(outPath).dir().entryList({".quickcut-export-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
 }
 
 void BackendTests::destroyingBackendMidExportStopsProcessCleanly() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     const QString sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
     QVERIFY2(!sleepBin.isEmpty(), "sleep is available");
 
@@ -3618,6 +3885,9 @@ void BackendTests::themeFollowsOmarchyInstalledLater() {
 }
 
 void BackendTests::themeFollowsASymlinkSwitch() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     // A theme switch that swaps current/theme as a symlink between two theme
     // directories, then an edit to the newly linked theme.
     QTemporaryDir dir;
@@ -3642,6 +3912,9 @@ void BackendTests::themeFollowsASymlinkSwitch() {
 }
 
 void BackendTests::themeFollowsHyprlandRounding() {
+#ifdef Q_OS_WIN
+    QSKIP("POSIX fixture");
+#endif
     QTemporaryDir dir;
     const QString response = dir.filePath(QStringLiteral("response.json"));
     const QString command = dir.filePath(QStringLiteral("hyprctl"));
@@ -4072,6 +4345,9 @@ void BackendTests::qmlDropTakesOnlyLocalFiles() {
 }
 
 void BackendTests::portalPickerReplacesAnUnansweredRequest() {
+#ifdef Q_OS_WIN
+    QSKIP("Linux desktop portal test");
+#else
     // The picker talks to whatever DBUS_SESSION_BUS_ADDRESS named when this
     // process first touched the session bus, and by the time a test runs
     // that is the real bus, where a real portal owns the name. So the
@@ -4166,6 +4442,7 @@ void BackendTests::portalPickerReplacesAnUnansweredRequest() {
         QStringLiteral("/org/freedesktop/portal/desktop"));
     QDBusConnection::sessionBus().unregisterService(
         QStringLiteral("org.freedesktop.portal.Desktop"));
+#endif
 }
 
 
@@ -4628,7 +4905,11 @@ int main(int argc, char *argv[]) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
         qputenv("QT_QUICK_BACKEND", "software");
     }
+#ifdef Q_OS_WIN
+    QApplication app(argc, argv);
+#else
     QGuiApplication app(argc, argv);
+#endif
     QTEST_SET_MAIN_SOURCE_PATH
     BackendTests tests;
     return QTest::qExec(&tests, argc, argv);

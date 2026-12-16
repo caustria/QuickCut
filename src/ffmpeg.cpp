@@ -1,4 +1,6 @@
 #include "ffmpeg.h"
+#include <QDir>
+#include <QFileInfo>
 
 #include <algorithm>
 #include <cmath>
@@ -102,6 +104,12 @@ bool parseFiniteDouble(const QJsonValue &value, double *out) {
 }
 
 QString toolPath(const QString &tool) {
+#ifdef Q_OS_WIN
+    const auto bundled = QDir(QCoreApplication::applicationDirPath())
+                             .filePath(QStringLiteral("tools/") + tool + QStringLiteral(".exe"));
+    if (QFileInfo(bundled).isFile())
+        return bundled;
+#endif
     return QStandardPaths::findExecutable(tool);
 }
 
