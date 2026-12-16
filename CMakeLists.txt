@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
-project(omacut LANGUAGES CXX)
+project(QuickCut LANGUAGES CXX)
+include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,8 +22,13 @@ target_link_libraries(omacut_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia Qt6::DBus)
 target_compile_options(omacut_core PUBLIC -Wall -Wextra)
 
-add_executable(omacut src/main.cpp src/resources.qrc)
-target_link_libraries(omacut PRIVATE omacut_core)
+add_executable(quickcut src/main.cpp src/resources.qrc)
+target_link_libraries(quickcut PRIVATE omacut_core)
+install(TARGETS quickcut RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  install(FILES pkgbuild/quickcut.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+  install(FILES pkgbuild/quickcut.svg DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
+endif()
 
 # The tests read the QML they drive straight from src/, beside this file.
 enable_testing()

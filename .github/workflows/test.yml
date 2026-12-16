@@ -23,7 +23,7 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      - name: Install OmaCut build and test dependencies
+      - name: Install QuickCut build and test dependencies
         # Keep CI independent of the fork repository's name.
         run: |
           pacman -S --noconfirm --needed base-devel cmake dbus ffmpeg \

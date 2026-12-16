@@ -1,16 +1,16 @@
-# Omacut
+# QuickCut
+
+QuickCut is a maintained fork of [OmaCut](https://github.com/omacom/omacut), a lightweight video editor for Linux and Omarchy. It adds editable project saves and improves timeline responsiveness and export memory use on lower-spec hardware.
 
 A dead-simple video editor. Open a video, trim either end, split it into clips and cut pieces out, add more videos and put the clips in any order, preview the result, and export. On Omarchy, the interface follows your theme's accent color.
 
 Built using **Qt Quick (QML)** UI with the Material style — the same Qt stack Quickshell builds on — and **ffmpeg** for the cut. The C++ side compiles to a single executable; the QML is embedded in it via Qt resources.
 
-<img width="3227" height="3227" alt="screenshot-2026-06-23_15-20-40" src="https://github.com/user-attachments/assets/c76047c8-618f-4c1c-91f9-e7024c4f953b" />
-
 ## Project files (this fork)
 
 Use **File → Save Project** or **Ctrl+Shift+S** to save an editable `.omacut` file. Use **File → Open Project** or **Ctrl+Alt+O** to reopen it. **Save Project As** makes a separate project file. **Ctrl+S** still exports an MP4, just like upstream. Once a project has been saved or opened, exporting does not clear its unsaved-changes warning.
 
-The project stores your ordered cuts and paths to the original videos; it does not copy the footage. Keep the media alongside the project (or in a subfolder) if you want to move them together. If a source is missing or a project can’t be read, the existing edit stays open. The first cut opens at its in-point. Undo history is local to the session.
+QuickCut keeps the existing .omacut format and can open projects from earlier builds of this fork. The project stores your ordered cuts and paths to the original videos; it does not copy the footage. Keep the media alongside the project (or in a subfolder) if you want to move them together. If a source is missing or a project can’t be read, the existing edit stays open. The first cut opens at its in-point. Undo history is local to the session.
 
 See [REVIEW.md](REVIEW.md) for scope, build instructions, and the review checklist.
 
@@ -53,7 +53,13 @@ Confirmations are answered from the keyboard: the arrows and Tab move between th
 
 ## Install
 
-Install via the Omarchy Package Repository via the `omacut` package. It's installed by default in new installations of Omarchy (from Quattro forward).
+Build on Linux and run `./build/quickcut`. To install QuickCut alongside the upstream editor, install the executable, desktop launcher, and icon to your user account:
+
+```bash
+cmake --install build --prefix "$HOME/.local"
+```
+
+Make sure `~/.local/bin` is on your PATH for the launcher. The upstream Omarchy package is not QuickCut. Windows can host the Git checkout, but this fork targets Linux and relies on Linux desktop portals.
 
 ## Requirements
 
@@ -70,9 +76,9 @@ Built with CMake:
 bin/build
 ```
 
-This produces a single `omacut` binary in `build/`.
+This produces `build/quickcut`.
 
-Requirements: a C++17 compiler, `cmake`, and Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-multimedia`). The package's PKGBUILD in `omacom/omarchy-pkgs` lists everything, and CI installs from it.
+Requirements: a C++17 compiler, `cmake`, and Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-multimedia`). The Arch-based CI workflow lists the full build and test dependencies.
 
 ## Test
 
@@ -85,10 +91,14 @@ Runs the Qt Test suite through `ctest`; it needs `ffmpeg` to make its sample vid
 `qmlTimelineViewDependsOnlyOnTheEdit` makes random edits the way a person might (splits, trims, handle drags, joins, moves, removals, added videos, zooms, undo and redo) and after each one checks the timeline against a freshly opened editor showing the same edit, down to the pixel. It also checks that the zoomed-out track is covered end to end, that trimming a clip shorter moves no other clip, and that nothing in the filmstrip reloads or moves during a drag. When it fails, it prints the edits that led there and saves both pictures to `/tmp`. Run it longer, or against a real recording, before a release:
 
 ```bash
-OMACUT_FUZZ_SEEDS=50 OMACUT_FUZZ_VIDEO=~/Videos/some-recording.mp4 build/tests/backend_tests qmlTimelineViewDependsOnlyOnTheEdit
+OMACUT_FUZZ_SEEDS=50 OMACUT_FUZZ_VIDEO=~/Videos/some-recording.mp4 build/omacut_tests qmlTimelineViewDependsOnlyOnTheEdit
 ```
 
 Set `OMACUT_TEST_ON_SCREEN=1` to watch the tests in real windows instead.
+
+## Upstream updates
+
+QuickCut keeps the upstream Git history. Fetch upstream changes and integrate them into your fork branch, then build and test on Linux before sharing them with another machine. The upstream URL is `https://github.com/omacom/omacut.git`. A shared fork remote is separate from upstream.
 
 ## License
 

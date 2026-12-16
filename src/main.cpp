@@ -1,4 +1,4 @@
-// omacut — a dead-simple video editor: cut, split and join clips from your videos. Qt Quick UI, ffmpeg cuts.
+// QuickCut — a dead-simple video editor: cut, split and join clips from your videos. Qt Quick UI, ffmpeg cuts.
 
 #include <QGuiApplication>
 #include <QFileInfo>
@@ -31,12 +31,13 @@ int main(int argc, char *argv[]) {
         qputenv("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", "none");
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName("omacut");
+    app.setApplicationName("QuickCut");
+    app.setApplicationDisplayName("QuickCut");
 
-    // Associates the window with omacut.desktop so the compositor (Wayland app_id
+    // Associates the window with quickcut.desktop so the compositor (Wayland app_id
     // = this name) and taskbars pick up our installed icon.
-    app.setDesktopFileName("omacut");
-    app.setWindowIcon(QIcon::fromTheme("omacut"));
+    app.setDesktopFileName("quickcut");
+    app.setWindowIcon(QIcon::fromTheme("quickcut"));
 
     // Modern, themeable controls (the same family Quickshell builds on).
     QQuickStyle::setStyle("Material");

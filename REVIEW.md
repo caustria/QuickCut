@@ -1,4 +1,4 @@
-# OmaCut editable project files: review handoff
+# QuickCut editable project files: review handoff
 
 **Upstream base:** `d222d31079f3dc28052739dc248fc044237b6880` from
 [omacom/omacut](https://github.com/omacom/omacut). Feature branch: `project-files`.

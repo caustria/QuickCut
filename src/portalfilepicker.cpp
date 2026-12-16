@@ -150,7 +150,7 @@ PortalFileFilters mp4Filters() {
 }
 
 PortalFileFilter projectFilter() {
-    return {QCoreApplication::translate("PortalFilePicker", "OmaCut project"),
+    return {QCoreApplication::translate("PortalFilePicker", "QuickCut project"),
             {{0, QStringLiteral("*.omacut")}}};
 }
 

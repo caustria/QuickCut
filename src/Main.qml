@@ -14,7 +14,7 @@ ApplicationWindow {
     minimumHeight: 460
     visible: true
     readonly property bool hasProject: backend.projectUrl.toString() !== ""
-    title: !hasVideo ? "omacut" : "omacut — "
+    title: !hasVideo ? "QuickCut" : "QuickCut — "
         + fileName(hasProject ? backend.projectUrl : backend.source)
         + (hasProject && backend.projectDirty ? " *" : "")
     menuBar: MenuBar {

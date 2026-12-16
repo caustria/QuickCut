@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Omacut
+Name=QuickCut
 GenericName=Video Trimmer
 GenericName[ar]=أداة قص الفيديو
 GenericName[bg]=Изрязване на видео
@@ -101,10 +101,10 @@ Comment[uz]=Video uzunligini juda oson qirqish vositasi
 Comment[vi]=Công cụ cắt độ dài video cực kỳ đơn giản
 Comment[zh_CN]=极简的视频时长裁剪工具
 Comment[zh_TW]=極簡的影片長度修剪工具
-Exec=omacut %f
-Icon=omacut
+Exec=quickcut %f
+Icon=quickcut
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;video/x-msvideo;video/mpeg;
 Keywords=video;trim;cut;clip;ffmpeg;
-StartupWMClass=omacut
+StartupWMClass=quickcut

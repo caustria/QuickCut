@@ -874,7 +874,7 @@ void BackendTests::qmlProjectShortcutsAndDirtyPrompt() {
     QCOMPARE(picker->exportCount, 0);
     const QUrl path = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("gui project.omacut")));
     emit picker->projectSaveSelected(path);
-    QTRY_VERIFY(window->title().contains(QStringLiteral("gui project.omacut")));
+    QTRY_COMPARE(window->title(), QStringLiteral("QuickCut — gui project.omacut"));
     backend.timeline()->setClip(0, 0.2, 0.7);
     QTRY_VERIFY(window->title().endsWith('*'));
     QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier | Qt::AltModifier);

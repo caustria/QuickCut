@@ -51,7 +51,7 @@ bool read(const QString &path, Project *result, QString *error, QString *resolve
     if (!doc.isObject() || root.value("format").toString() != QStringLiteral("omacut")
         || root.value("version").toDouble() != 1.0
         || !root.value("sources").isArray() || !root.value("clips").isArray())
-        return fail(error, QStringLiteral("Invalid or unsupported OmaCut project."));
+        return fail(error, QStringLiteral("Invalid or unsupported QuickCut project."));
 
     Project p;
     const QDir dir = QFileInfo(target).absoluteDir();
