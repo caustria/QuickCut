@@ -38,9 +38,10 @@ bool valid(const Project &p) {
 }
 }
 
-bool read(const QString &path, Project *result, QString *error) {
-    QFile file(path);
-    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
+bool read(const QString &path, Project *result, QString *error, QString *resolvedPath) {
+    const QString target = QFileInfo(path).canonicalFilePath();
+    QFile file(target);
+    if (target.isEmpty() || !QFileInfo(target).isFile() || !file.open(QIODevice::ReadOnly))
         return fail(error, QStringLiteral("Could not read project: %1").arg(path));
     const QByteArray bytes = file.read(maxBytes + 1);
     if (bytes.size() > maxBytes)
@@ -53,13 +54,15 @@ bool read(const QString &path, Project *result, QString *error) {
         return fail(error, QStringLiteral("Invalid or unsupported OmaCut project."));
 
     Project p;
-    const QDir dir = QFileInfo(path).absoluteDir();
+    const QDir dir = QFileInfo(target).absoluteDir();
     for (const auto &value : root.value("sources").toArray()) {
         const QString name = value.toString();
         if (!value.isString() || name.isEmpty() || name.startsWith("//")
             || name.contains(QChar::Null))
             return fail(error, QStringLiteral("Invalid source path in project."));
-        p.sources.append(QDir::cleanPath(dir.absoluteFilePath(name)));
+        // Linux permits leading colons in filenames; Qt interprets them as resources.
+        const bool absolute = QDir::isAbsolutePath(name) && !name.startsWith(':');
+        p.sources.append(QDir::cleanPath(absolute ? name : dir.absolutePath() + '/' + name));
     }
     for (const auto &value : root.value("clips").toArray()) {
         const auto clip = value.toObject();
@@ -73,16 +76,30 @@ bool read(const QString &path, Project *result, QString *error) {
     if (!valid(p))
         return fail(error, QStringLiteral("Invalid source or trim range in project."));
     *result = p;
+    if (resolvedPath)
+        *resolvedPath = target;
     return true;
 }
 
-bool write(const QString &path, const Project &p, QString *error) {
+bool write(const QString &path, const Project &p, QString *error, QString *resolvedPath) {
     if (!valid(p))
         return fail(error, QStringLiteral("Nothing valid to save."));
+    const QFileInfo selected(path);
+    QString target = selected.canonicalFilePath();
+    if (target.isEmpty()) {
+        if (selected.isSymLink())
+            return fail(error, QStringLiteral("The project link points to a missing file."));
+        const QString parent = selected.absoluteDir().canonicalPath();
+        if (parent.isEmpty())
+            return fail(error, QStringLiteral("The project directory does not exist."));
+        target = QDir(parent).filePath(selected.fileName());
+    }
     QJsonArray sources, clips;
-    const QDir dir = QFileInfo(path).absoluteDir();
+    const QDir dir = QFileInfo(target).absoluteDir();
     for (const QString &source : p.sources) {
-        const QString relative = dir.relativeFilePath(source);
+        QString relative = dir.relativeFilePath(source);
+        if (relative.startsWith(':'))
+            relative.prepend(QStringLiteral("./"));
         sources.append(relative != QStringLiteral("..") && !relative.startsWith("../")
                            ? relative : source);
     }
@@ -92,9 +109,11 @@ bool write(const QString &path, const Project &p, QString *error) {
         {"sources", sources}, {"clips", clips}}).toJson(QJsonDocument::Indented);
     if (bytes.size() > maxBytes)
         return fail(error, QStringLiteral("Project file is too large."));
-    QSaveFile file(path);
+    QSaveFile file(target);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
         return fail(error, QStringLiteral("Could not save project: %1").arg(file.errorString()));
+    if (resolvedPath)
+        *resolvedPath = target;
     return true;
 }
 }

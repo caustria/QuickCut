@@ -93,5 +93,8 @@
   "Save Project": "Save Project",
   "Save Project As…": "Save Project As…",
   "Unsaved project": "Unsaved project",
-  "Your project has unsaved changes. Quit anyway?": "Your project has unsaved changes. Quit anyway?"
+  "Your project has unsaved changes. Quit anyway?": "Your project has unsaved changes. Quit anyway?",
+  "Wait for the videos to finish loading before quitting.": "Wait for the videos to finish loading before quitting.",
+  "The edit changed while the picker was open. Choose Open Project again.": "The edit changed while the picker was open. Choose Open Project again.",
+  "Can't save: project video is missing or unreadable: %1": "Can't save: project video is missing or unreadable: %1"
 }

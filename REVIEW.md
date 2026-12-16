@@ -63,3 +63,23 @@ QDragEnterEvent test argument): both synthetic drag/drop tests, the
 quit-during-export test, and the portal daemon test failed on upstream too.
 The environment cannot open the D-Bus daemon socket. This does not replace a
 native Omarchy/Wayland test of the real portal dialogs.
+
+## Astra High review follow-up
+
+The independent review was on `6583fa4`. This branch adds five regression tests
+covering all seven reported cases:
+
+- Refuse to export to a named project's source path even when that file has
+  been moved. Check again before committing an export and never reload an
+  export over an open project.
+- Discard a stale project-picker selection, not the current edit. If the edit
+  changed while the picker was open, the user can choose Open Project again.
+- Defer quit while probing, hide unavailable actions, and disable the File
+  menu during confirmations so open and quit prompts cannot stack.
+- Reject save when media still referenced by the edit is missing or
+  unreadable; the prior project and unsaved edit are preserved.
+- Resolve relative footage against the target of a project symlink and
+  preserve the symlink when writing. Filenames starting with a colon remain
+  local filesystem paths.
+
+These tests still do not substitute for the native Wayland file-picker check.

@@ -11,6 +11,6 @@ struct Project {
 };
 
 // Paths are absolute in memory, relative to the project for media beside it.
-bool read(const QString &path, Project *project, QString *error);
-bool write(const QString &path, const Project &project, QString *error);
+bool read(const QString &path, Project *project, QString *error, QString *resolvedPath = nullptr);
+bool write(const QString &path, const Project &project, QString *error, QString *resolvedPath = nullptr);
 }

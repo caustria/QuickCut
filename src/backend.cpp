@@ -81,7 +81,10 @@ Backend::Backend(ThumbProvider *provider, FilePicker *filePicker, QObject *paren
     if (!m_filePicker->parent())
         m_filePicker->setParent(this);
     wireFilePicker();
-    connect(&m_timeline, &Timeline::changed, this, &Backend::projectChanged);
+    connect(&m_timeline, &Timeline::changed, this, [this] {
+        ++m_editRevision;
+        emit projectChanged();
+    });
 }
 
 Backend::~Backend() {
@@ -109,7 +112,13 @@ void Backend::wireFilePicker() {
     connect(m_filePicker, &FilePicker::exportSelected, this, [this](const QUrl &url, int scaleHeight) {
         exportClips(url, m_exportDialogClips, scaleHeight);
     });
-    connect(m_filePicker, &FilePicker::projectOpenSelected, this, &Backend::loadProject);
+    connect(m_filePicker, &FilePicker::projectOpenSelected, this, [this](const QUrl &url) {
+        if (m_openProjectRevision != m_editRevision || busy()) {
+            emit projectError(tr("The edit changed while the picker was open. Choose Open Project again."));
+            return;
+        }
+        loadProject(url);
+    });
     connect(m_filePicker, &FilePicker::projectSaveSelected, this, &Backend::saveProject);
     connect(m_filePicker, &FilePicker::failed, this, &Backend::loadError);
 }
@@ -129,11 +138,18 @@ void Backend::setStatus(const QString &status) {
 }
 
 bool Backend::isVideoPath(const QString &path) const {
-    const QString target = QFileInfo(path).canonicalFilePath();
-    if (target.isEmpty())
-        return false;
+    const auto normalized = [](const QFileInfo &file) {
+        const QString parent = file.absoluteDir().canonicalPath();
+        return parent.isEmpty() ? QDir::cleanPath(file.absoluteFilePath())
+                                : QDir(parent).filePath(file.fileName());
+    };
+    const QFileInfo target(path);
+    const QString absolute = normalized(target);
+    const QString canonical = target.canonicalFilePath();
     for (const Video &video : m_videos) {
-        if (QFileInfo(video.info.path).canonicalFilePath() == target)
+        const QFileInfo source(video.info.path);
+        if (normalized(source) == absolute
+            || (!canonical.isEmpty() && source.canonicalFilePath() == canonical))
             return true;
     }
     return false;
@@ -269,12 +285,12 @@ bool Backend::loadProject(const QUrl &url) {
     m_probing = true;
     emit busyChanged();
     const QPointer<Backend> guard(this);
-    QThreadPool::globalInstance()->start([guard, url, path] {
+    QThreadPool::globalInstance()->start([guard, path] {
         projectfile::Project project;
-        QString error;
+        QString error, resolvedPath;
         QList<Video> videos;
         QList<double> durations;
-        if (projectfile::read(path, &project, &error)) {
+        if (projectfile::read(path, &project, &error, &resolvedPath)) {
             for (const QString &source : project.sources) {
                 const QFileInfo file(source);
                 if (!file.isFile()) {
@@ -303,7 +319,7 @@ bool Backend::loadProject(const QUrl &url) {
             }
         }
         QMetaObject::invokeMethod(QCoreApplication::instance(),
-            [guard, url, project, error, videos, durations]() mutable {
+            [guard, resolvedPath, project, error, videos, durations]() mutable {
                 if (!guard)
                     return;
                 if (error.isEmpty()) {
@@ -312,7 +328,7 @@ bool Backend::loadProject(const QUrl &url) {
                         guard->m_provider->setVideo(video.thumbKey, video.info.path);
                     }
                     guard->m_videos = videos;
-                    guard->m_projectUrl = url;
+                    guard->m_projectUrl = QUrl::fromLocalFile(resolvedPath);
                     guard->m_savedClips = project.clips;
                     guard->m_timeline.restore(durations, project.clips);
                     emit guard->videosChanged();
@@ -345,18 +361,24 @@ bool Backend::saveProject(const QUrl &url) {
         used[clip.source] = true;
     for (qsizetype i = 0; i < m_videos.size(); ++i) {
         if (used.at(i)) {
+            const QString source = m_videos.at(i).info.path;
+            QFile media(source);
+            if (!QFileInfo(source).isFile() || !media.open(QIODevice::ReadOnly)) {
+                emit projectError(tr("Can't save: project video is missing or unreadable: %1").arg(source));
+                return false;
+            }
             mapping[i] = project.sources.size();
-            project.sources.append(m_videos.at(i).info.path);
+            project.sources.append(source);
         }
     }
     for (const auto &clip : clips)
         project.clips.append({mapping.at(clip.source), clip.in, clip.out});
-    QString error;
-    if (!projectfile::write(path, project, &error)) {
+    QString error, resolvedPath;
+    if (!projectfile::write(path, project, &error, &resolvedPath)) {
         emit projectError(error);
         return false;
     }
-    m_projectUrl = url;
+    m_projectUrl = QUrl::fromLocalFile(resolvedPath);
     m_savedClips = clips;
     emit projectChanged();
     emit projectSaved(path);
@@ -364,8 +386,10 @@ bool Backend::saveProject(const QUrl &url) {
 }
 
 void Backend::openProjectDialog() {
-    if (!busy())
+    if (!busy()) {
+        m_openProjectRevision = m_editRevision;
         m_filePicker->openProject();
+    }
 }
 
 void Backend::saveProjectDialog(bool saveAs) {
@@ -710,6 +734,10 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
                     failExport(tmpPath, err.isEmpty() ? tr("ffmpeg trim failed.") : err);
                     return;
                 }
+                if (!m_projectUrl.isEmpty() && isVideoPath(outPath)) {
+                    failExport(tmpPath, tr("Export to a different file to preserve the project’s source videos."));
+                    return;
+                }
                 if (!replaceWithTemp(tmpPath, outPath)) {
                     failExport(tmpPath, tr("Could not write the exported file."));
                     return;
@@ -719,7 +747,7 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
                 // into a file that's gone, so start over from what was saved.
                 // The reopen probes in the background; if it fails, the probe
                 // result says the saved file couldn't be reopened.
-                if (!isVideoPath(outPath)) {
+                if (!m_projectUrl.isEmpty() || !isVideoPath(outPath)) {
                     setBusy(false);
                     m_timeline.markExported(clips);
                     emit exportDone(outPath);

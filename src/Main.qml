@@ -18,6 +18,8 @@ ApplicationWindow {
         + fileName(hasProject ? backend.projectUrl : backend.source)
         + (hasProject && backend.projectDirty ? " *" : "")
     menuBar: MenuBar {
+        objectName: "projectMenuBar"
+        enabled: !win.overlayOpen && !win.quitting
         Menu {
             title: qsTr("File")
             MenuItem {
@@ -87,7 +89,7 @@ ApplicationWindow {
     // Not while exporting: the export would mark the new edit as exported.
     // Replacing an unexported edit asks first, like quitting does.
     function openVideo() {
-        if (backend.busy)
+        if (backend.busy || overlayOpen)
             return;
         if (hasDiscardableEdit) {
             openingProject = false;
@@ -98,7 +100,7 @@ ApplicationWindow {
         backend.openVideoDialog();
     }
     function openProject() {
-        if (backend.busy)
+        if (backend.busy || overlayOpen)
             return;
         if (hasDiscardableEdit) {
             openingProject = true;
@@ -177,6 +179,12 @@ ApplicationWindow {
     }
     property bool quitting: false
     function requestQuit() {
+        if (backend.probing) {
+            showNotice(qsTr("Wait for the videos to finish loading before quitting."));
+            return;
+        }
+        if (overlayOpen)
+            return;
         if (quitAsks) {
             if (player.playbackState === MediaPlayer.PlayingState)
                 player.pause();
@@ -217,7 +225,7 @@ ApplicationWindow {
             win.openConfirmVisible = false;
             return;
         }
-        if (win.quitAsks) {
+        if (backend.probing || win.quitAsks) {
             close.accepted = false;
             requestQuit();
             return;
@@ -1164,12 +1172,14 @@ ApplicationWindow {
         buttons: [
             { text: qsTr("Cancel"), mnemonic: "C" },
             { text: qsTr("Quit"), mnemonic: "Q" }
-        ].concat(backend.exporting ? [] : [win.hasProject
+        ].concat(backend.busy ? [] : [win.hasProject
             ? { text: qsTr("Save Project"), mnemonic: "S", primary: true }
             : { text: qsTr("Export"), mnemonic: "E", primary: true }])
-        initialFocus: backend.exporting ? 0 : 2
+        initialFocus: backend.busy ? 0 : 2
         onDismissed: win.quitConfirmVisible = false
         onChosen: (index) => {
+            if ((index === 1 && backend.probing) || (index === 2 && backend.busy))
+                return;
             win.quitConfirmVisible = false;
             if (index === 1)
                 forceQuit();
