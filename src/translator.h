@@ -24,6 +24,7 @@ public:
     ~Translator() override;
 
     QString language() const;
+    static QString preferredCatalogLanguage(const QStringList &uiLanguages, const QString &catalogDirectory);
     bool isEmpty() const override;
     QString translate(const char *context, const char *sourceText, const char *disambiguation = nullptr,
                       int n = -1) const override;

@@ -24,6 +24,7 @@ class Backend : public QObject {
     // Each video a clip can come from, by source index: {url, thumbKey}.
     Q_PROPERTY(QVariantList videos READ videoList NOTIFY videosChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool fileDialogOpen READ fileDialogOpen NOTIFY fileDialogChanged)
     Q_PROPERTY(bool probing READ probing NOTIFY busyChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY busyChanged)
     Q_PROPERTY(QUrl projectUrl READ projectUrl NOTIFY projectChanged)
@@ -44,6 +45,7 @@ public:
     // Busy while exporting or while a probe is in flight: either way the
     // set of videos is about to change, so opening or adding must wait.
     bool busy() const { return m_busy || m_probing; }
+    bool fileDialogOpen() const;
     bool probing() const { return m_probing; }
     bool exporting() const { return m_busy; }
     QString status() const { return m_status; }
@@ -69,7 +71,9 @@ public:
     Q_INVOKABLE void openProjectDialog();
     Q_INVOKABLE void saveProjectDialog(bool saveAs = false);
     // Exports the clips as they are when the dialog opens.
-    Q_INVOKABLE void exportDialog();
+    Q_INVOKABLE QVariantList exportQualityChoices() const;
+    Q_INVOKABLE void copyExportPath(const QString &path);
+    Q_INVOKABLE void exportDialog(int selectedHeight = 0);
 
     // Suggested "<name>_trimmed.mp4" target next to the source.
     QUrl suggestedExportUrl() const;
@@ -96,9 +100,11 @@ signals:
     void projectSaved(const QString &path);
     void videosChanged();
     void busyChanged();
+    void fileDialogChanged();
     void statusChanged();
     void exportDone(const QString &path);
     void exportFailed(const QString &message);
+    void exportRecovered(const QString &path);
     void frameStepped(double from, double to);
     void frameStepFailed(const QString &message);
     void frameSaved(const QString &path);

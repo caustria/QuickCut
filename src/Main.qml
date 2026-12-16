@@ -26,6 +26,9 @@ ApplicationWindow {
     property bool helpVisible: false
     property bool quitConfirmVisible: false
     property bool openConfirmVisible: false
+    property bool exportQualityVisible: false
+    property var exportQualityChoices: []
+    property string recoveredExport: ""
     readonly property string statusText: noticeText !== "" ? noticeText : backend.status
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
@@ -44,6 +47,7 @@ ApplicationWindow {
     // a probe is about to replace the timeline, or a handle is dragged.
     // A confirmation or the shortcuts overlay is up, and has the keyboard.
     readonly property bool overlayOpen: quitConfirmVisible || openConfirmVisible || helpVisible
+        || exportQualityVisible || recoveredExport !== "" || backend.fileDialogOpen
     readonly property bool editing: hasVideo && timeline.duration > 0 && !overlayOpen && !backend.probing && !editBar.interacting
 
     Material.theme: Material.Dark
@@ -95,13 +99,19 @@ ApplicationWindow {
     // open is skipped and the rest go on. When some made it, one notice
     // counts the skipped, since each error replaces the last.
     function dropVideos(urls) {
-        return backend.addVideos(urls, editBar.playheadSec);
+        // Pass a JS array rather than the native QList<QUrl> wrapper: older
+        // Qt releases do not reliably convert that wrapper to QVariantList.
+        return !overlayOpen && backend.addVideos(urls.map(url => url.toString()), editBar.playheadSec);
     }
     function exportVideo() {
-        if (!win.hasVideo || timeline.duration <= 0 || backend.busy)
+        if (!win.hasVideo || timeline.duration <= 0 || backend.busy || overlayOpen)
             return;
         player.pause();
-        backend.exportDialog();
+        exportQualityChoices = backend.exportQualityChoices();
+        if (exportQualityChoices.length)
+            exportQualityVisible = true;
+        else
+            backend.exportDialog(0);
     }
     function ensureAudioOutput() {
         if (audioOutput === null && win.hasVideo)
@@ -242,6 +252,10 @@ ApplicationWindow {
     onClosing: (close) => {
         if (win.quitting)
             return;
+        if (backend.fileDialogOpen || win.exportQualityVisible || win.recoveredExport !== "") {
+            close.accepted = false;
+            return;
+        }
         // A close with the open confirmation up just puts it away, rather
         // than stacking the quit confirmation on top of it.
         if (win.openConfirmVisible) {
@@ -464,7 +478,8 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+S"
         context: Qt.ApplicationShortcut
-        enabled: win.hasVideo && timeline.duration > 0 && !backend.busy && !win.helpVisible && !win.openConfirmVisible
+        enabled: win.hasVideo && timeline.duration > 0 && !backend.busy && !win.helpVisible && !win.openConfirmVisible && !win.exportQualityVisible
+                 && win.recoveredExport === "" && !backend.fileDialogOpen
         onActivated: {
             win.quitConfirmVisible = false;
             exportVideo();
@@ -518,6 +533,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "?"
         context: Qt.ApplicationShortcut
+        enabled: !win.exportQualityVisible && win.recoveredExport === "" && !backend.fileDialogOpen
         onActivated: {
             if (!win.quitConfirmVisible && !win.openConfirmVisible)
                 win.helpVisible = !win.helpVisible;
@@ -527,8 +543,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
+        enabled: !backend.fileDialogOpen
         onActivated: {
-            if (win.quitConfirmVisible)
+            if (win.recoveredExport !== "")
+                win.recoveredExport = "";
+            else if (win.exportQualityVisible)
+                win.exportQualityVisible = false;
+            else if (win.quitConfirmVisible)
                 win.quitConfirmVisible = false;
             else if (win.openConfirmVisible)
                 win.openConfirmVisible = false;
@@ -1180,9 +1201,41 @@ ApplicationWindow {
         }
     }
 
+    ConfirmDialog {
+        shown: win.exportQualityVisible
+        title: qsTr("Export video")
+        message: qsTr("Quality")
+        buttons: [{ text: qsTr("Cancel") }, { text: qsTr("Original"), primary: true }]
+                 .concat(win.exportQualityChoices.map(height => ({ text: height + "p" })))
+        initialFocus: 1
+        onDismissed: win.exportQualityVisible = false
+        onChosen: (index) => {
+            win.exportQualityVisible = false;
+            if (index > 0)
+                backend.exportDialog(index === 1 ? 0 : win.exportQualityChoices[index - 2]);
+        }
+    }
+
+    ConfirmDialog {
+        shown: win.recoveredExport !== ""
+        title: qsTr("Export video")
+        message: qsTr("QuickCut could not replace the destination. The finished video was kept here:")
+                 + "\n" + win.recoveredExport + "\n\n"
+                 + qsTr("Close the destination in other apps, then move the finished video into place. No need to export again.")
+        buttons: [{ text: qsTr("Copy path") }, { text: qsTr("OK"), primary: true }]
+        initialFocus: 1
+        onDismissed: win.recoveredExport = ""
+        onChosen: (index) => {
+            if (index === 0)
+                backend.copyExportPath(win.recoveredExport);
+            else
+                win.recoveredExport = "";
+        }
+    }
+
     // --- open confirmation (replacing an unexported edit) ---
     ConfirmDialog {
-        visible: win.openConfirmVisible
+        shown: win.openConfirmVisible
         title: win.hasProject ? qsTr("Unsaved project") : qsTr("Unexported edit")
         message: win.openingProject ? qsTr("Opening a project will discard the current edits. Open it anyway?")
                                     : qsTr("Opening another video will discard this edit. Open it anyway?")
@@ -1204,7 +1257,7 @@ ApplicationWindow {
 
     // --- quit confirmation ---
     ConfirmDialog {
-        visible: win.quitConfirmVisible
+        shown: win.quitConfirmVisible
         title: backend.exporting ? qsTr("Exporting")
                                  : (win.hasProject ? qsTr("Unsaved project") : qsTr("Unexported edit"))
         message: backend.exporting ? qsTr("The export is still running, and quitting stops it. Quit anyway?")
@@ -1259,6 +1312,11 @@ ApplicationWindow {
         }
         function onExportDone(path) {
             win.showNotice(qsTr("Saved %1").arg(path));
+        }
+        function onExportRecovered(path) {
+            win.quitConfirmVisible = false;
+            win.helpVisible = false;
+            win.recoveredExport = path;
         }
         function onExportFailed(message) {
             win.showNotice(qsTr("Export failed: %1").arg(message));

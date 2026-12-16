@@ -4,7 +4,6 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
-#include <QInputDialog>
 #include <QStandardPaths>
 #include <QWindow>
 
@@ -14,6 +13,7 @@ WindowsFilePicker::~WindowsFilePicker() {
 
 void WindowsFilePicker::present(QDialog *dialog) {
     m_dialog = dialog;
+    emit pendingChanged();
     if (auto *owner = QGuiApplication::focusWindow()) {
         dialog->winId();
         if (auto *window = dialog->windowHandle())
@@ -28,30 +28,8 @@ void WindowsFilePicker::openVideo() { choose(Action::OpenVideo); }
 void WindowsFilePicker::openProject() { choose(Action::OpenProject); }
 void WindowsFilePicker::saveProject(const QUrl &url) { choose(Action::SaveProject, url); }
 
-void WindowsFilePicker::exportVideo(const QUrl &url, const QList<int> &heights) {
-    if (m_dialog)
-        return;
-    if (heights.isEmpty()) {
-        choose(Action::Export, url);
-        return;
-    }
-
-    auto *quality = new QInputDialog;
-    quality->setWindowTitle(tr("Export video"));
-    quality->setLabelText(tr("Quality"));
-    QStringList options{tr("Original")};
-    for (auto height : heights)
-        options.append(QStringLiteral("%1p").arg(height));
-    quality->setComboBoxItems(options);
-    quality->setComboBoxEditable(false);
-    connect(quality, &QDialog::finished, this, [this, quality, url, heights, options](int result) {
-        const auto index = options.indexOf(quality->textValue());
-        m_dialog.clear();
-        quality->deleteLater();
-        if (result == QDialog::Accepted)
-            choose(Action::Export, url, index > 0 ? heights.at(index - 1) : 0);
-    });
-    present(quality);
+void WindowsFilePicker::exportVideo(const QUrl &url, const QList<int> &, int selectedHeight) {
+    choose(Action::Export, url, selectedHeight);
 }
 
 void WindowsFilePicker::choose(Action action, const QUrl &suggested, int height) {
@@ -87,6 +65,7 @@ void WindowsFilePicker::choose(Action action, const QUrl &suggested, int height)
     connect(dialog, &QDialog::finished, this, [this, dialog, action, height, save, suffix](int result) {
         const auto urls = dialog->selectedUrls();
         m_dialog.clear();
+        emit pendingChanged();
         dialog->deleteLater();
         if (result != QDialog::Accepted || urls.isEmpty())
             return;

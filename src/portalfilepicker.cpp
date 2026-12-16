@@ -209,7 +209,7 @@ void PortalFilePicker::saveProject(const QUrl &suggestedUrl) {
     requestFile(QStringLiteral("SaveFile"), tr("Save Project"), opts, Action::SaveProject);
 }
 
-void PortalFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) {
+void PortalFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int) {
     const QFileInfo target(suggestedUrl.toLocalFile());
 
     QVariantMap options;

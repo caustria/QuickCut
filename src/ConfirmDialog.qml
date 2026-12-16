@@ -7,15 +7,17 @@ import QtQuick.Controls
 // a button's underlined letter, with or without Alt, presses that one; a
 // click outside dismisses it, as does Escape, which the owner handles. The
 // owner shows it, and hides it on chosen or dismissed.
-Rectangle {
+FocusScope {
     id: dialog
     anchors.fill: parent
-    color: "#cc000000"
+    Rectangle { anchors.fill: parent; color: "#cc000000" }
     // Right-to-left languages read the buttons, and the arrows, the other way.
     LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
     LayoutMirroring.childrenInherit: true
     readonly property int forward: LayoutMirroring.enabled ? -1 : 1
 
+    property bool shown: false
+    visible: shown
     property string title: ""
     property string message: ""
     // Each {text, mnemonic, primary}.
@@ -27,9 +29,34 @@ Rectangle {
     // Wraps around: index runs from -1 to the button count.
     function focusButton(index) {
         var count = buttonRepeater.count
-        buttonRepeater.itemAt((index + count) % count).forceActiveFocus()
+        if (count > 0)
+            buttonRepeater.itemAt((index + count) % count).forceActiveFocus()
     }
     onVisibleChanged: if (visible) focusButton(initialFocus)
+    // A busy-state change can rebuild the buttons while the dialog is open.
+    onButtonsChanged: if (shown) Qt.callLater(function() {
+        if (!shown)
+            return;
+        for (var i = 0; i < buttonRepeater.count; ++i)
+            if (buttonRepeater.itemAt(i).activeFocus)
+                return;
+        focusButton(initialFocus)
+    })
+
+    // Mnemonics belong to the focused dialog, not to application-wide
+    // shortcuts on delegates that may still be pending deletion.
+    Keys.onPressed: (event) => {
+        if (!shown || event.isAutoRepeat || (event.modifiers & ~Qt.AltModifier))
+            return;
+        for (var i = 0; i < buttons.length; ++i) {
+            var mnemonic = buttons[i].mnemonic;
+            if (mnemonic && event.key === mnemonic.toUpperCase().charCodeAt(0)) {
+                event.accepted = true;
+                chosen(i);
+                return;
+            }
+        }
+    }
 
     MouseArea {
         anchors.fill: parent
@@ -60,7 +87,8 @@ Rectangle {
                 text: dialog.message
                 color: "#d6d6da"
                 font.pixelSize: 13
-                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
                 bottomPadding: 12
             }
             Row {

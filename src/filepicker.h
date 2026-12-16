@@ -18,9 +18,11 @@ public:
     virtual void saveProject(const QUrl &suggestedUrl) = 0;
     // scaleHeights are the downscale choices to offer besides "Original"
     // (e.g. {1080, 720}), matched by min(width, height) of the source.
-    virtual void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) = 0;
+    virtual void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights,
+                             int selectedHeight = 0) = 0;
 
 signals:
+    void pendingChanged();
     void projectOpenSelected(const QUrl &url);
     void projectSaveSelected(const QUrl &url);
     void openSelected(const QUrl &url);

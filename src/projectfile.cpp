@@ -44,10 +44,47 @@ bool localPath(const QString &path) {
 }
 
 #ifdef Q_OS_WIN
+// Resolve each directory entry, without following a file symlink or using
+// Qt's input spelling (which can be a valid Windows case or 8.3 alias).
+QString diskSpelling(const QString &path) {
+    WIN32_FIND_DATAW info{};
+    // Extended-length drive paths bypass Win32's legacy MAX_PATH limit.
+    auto native = QDir::toNativeSeparators(path);
+    if (native.size() >= MAX_PATH && windowsDrivePath(native))
+        native.prepend(QStringLiteral("\\\\?\\"));
+    const auto entry = native.toStdWString();
+    const HANDLE found = FindFirstFileW(entry.c_str(), &info);
+    if (found == INVALID_HANDLE_VALUE)
+        return {};
+    FindClose(found);
+    return QString::fromWCharArray(info.cFileName);
+}
+
+QString actualPortableSpelling(const QDir &root, const QString &relative,
+                               QHash<QString, QString> &cache) {
+    QString prefix = root.absolutePath(), result;
+    for (const auto &component : relative.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        if (component.contains(QLatin1Char('?')) || component.contains(QLatin1Char('*')))
+            return {};
+        const QString candidate = prefix + (prefix.endsWith('/') ? QString() : QStringLiteral("/")) + component;
+        auto known = cache.constFind(candidate);
+        const QString actual = known == cache.cend() ? diskSpelling(candidate) : known.value();
+        if (actual.isEmpty())
+            return {};
+        if (known == cache.cend())
+            cache.insert(candidate, actual);
+        prefix += (prefix.endsWith('/') ? QString() : QStringLiteral("/")) + actual;
+        if (!result.isEmpty())
+            result += QLatin1Char('/');
+        result += actual;
+    }
+    return result;
+}
+
 bool exactPortableSpelling(const QDir &root, const QString &relative, QHash<QString, bool> &cache) {
     QString prefix = root.absolutePath();
     for (const auto &component : relative.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
-        prefix += QLatin1Char('/') + component;
+        prefix += (prefix.endsWith('/') ? QString() : QStringLiteral("/")) + component;
         const auto known = cache.constFind(prefix);
         if (known != cache.cend()) {
             if (!known.value())
@@ -57,16 +94,13 @@ bool exactPortableSpelling(const QDir &root, const QString &relative, QHash<QStr
         if (component.endsWith(QLatin1Char('.')) || component.endsWith(QLatin1Char(' '))
             || component.contains(QLatin1Char('?')) || component.contains(QLatin1Char('*')))
             return false;
-        const auto directoryEntry = QDir::toNativeSeparators(prefix).toStdWString();
-        WIN32_FIND_DATAW info{};
-        const HANDLE found = FindFirstFileW(directoryEntry.c_str(), &info);
-        if (found == INVALID_HANDLE_VALUE) {
+        const auto actual = diskSpelling(prefix);
+        if (actual.isEmpty()) {
             // A truly missing path will receive Backend's usual missing-video
             // error, without walking the rest of unavailable subdirectories.
             return !QFileInfo::exists(prefix);
         }
-        FindClose(found);
-        const bool exact = QString::fromWCharArray(info.cFileName) == component;
+        const bool exact = actual == component;
         cache.insert(prefix, exact);
         if (!exact)
             return false;
@@ -176,6 +210,9 @@ bool write(const QString &path, const Project &p, QString *error, QString *resol
     }
     QJsonArray sources, clips;
     const QDir dir = QFileInfo(target).absoluteDir();
+#ifdef Q_OS_WIN
+    QHash<QString, QString> checkedSpelling;
+#endif
     for (const QString &source : p.sources) {
         const QFileInfo media(source);
         const QString parent = media.absoluteDir().canonicalPath();
@@ -189,8 +226,17 @@ bool write(const QString &path, const Project &p, QString *error, QString *resol
         if (relative.startsWith(':') || windowsDrivePath(relative))
             relative.prepend(QStringLiteral("./"));
 #endif
-        sources.append(!QDir::isAbsolutePath(relative) && relative != QStringLiteral("..") && !relative.startsWith("../")
-                           ? relative : source);
+        const bool portable = !QDir::isAbsolutePath(relative)
+            && relative != QStringLiteral("..") && !relative.startsWith("../");
+#ifdef Q_OS_WIN
+        if (portable) {
+            const auto actual = actualPortableSpelling(dir, relative, checkedSpelling);
+            if (actual.isEmpty())
+                return fail(error, QStringLiteral("Could not verify the on-disk spelling of source: %1").arg(source));
+            relative = actual;
+        }
+#endif
+        sources.append(portable ? relative : source);
     }
     for (const auto &clip : p.clips)
         clips.append(QJsonObject{{"source", clip.source}, {"in", clip.in}, {"out", clip.out}});

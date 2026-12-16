@@ -12,7 +12,11 @@
 
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
+#ifdef Q_OS_WIN
+      m_languageFile(languageFile),
+#else
       m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
+#endif
       m_catalogDirectory(catalogDirectory) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
@@ -38,6 +42,33 @@ bool Translator::isEmpty() const {
 Translator::~Translator() {
     if (QCoreApplication::instance())
         QCoreApplication::removeTranslator(this);
+}
+
+QString Translator::preferredCatalogLanguage(const QStringList &uiLanguages, const QString &catalogDirectory) {
+    for (auto tag : uiLanguages) {
+        tag.replace('_', '-');
+        const auto parts = tag.split('-');
+        const QString base = parts.value(0).toLower();
+        if (base == "en")
+            return "en";
+        QString region;
+        for (const auto &part : parts.mid(1))
+            if (part.size() == 2) {
+                region = part.toUpper();
+                break;
+            }
+        if (base == "zh") {
+            if (parts.contains("Hant", Qt::CaseInsensitive) || region == "HK" || region == "MO" || region == "TW")
+                return "zh-TW";
+            return "zh-CN";
+        }
+        const QString regional = base + '-' + region;
+        if (!region.isEmpty() && QFileInfo::exists(catalogDirectory + '/' + regional + ".json"))
+            return regional;
+        if (QFileInfo::exists(catalogDirectory + '/' + base + ".json"))
+            return base;
+    }
+    return "en";
 }
 
 // One registry code on the first line; anything else, or no file, is English.
@@ -121,15 +152,25 @@ void Translator::reload() {
     // omarchy-language replaces the file, which drops it from the watch, and a
     // first pick creates it, and maybe its directory; watch the nearest
     // existing directory too and re-arm every time.
-    QString directory = QFileInfo(m_languageFile).absolutePath();
-    while (!QFileInfo::exists(directory) && directory != "/")
-        directory = QFileInfo(directory).absolutePath();
-    m_watcher.addPath(directory);
-    if (QFileInfo::exists(m_languageFile))
-        m_watcher.addPath(m_languageFile);
+    if (!m_languageFile.isEmpty()) {
+        QString directory = QFileInfo(m_languageFile).absolutePath();
+        while (!QFileInfo::exists(directory) && !QDir(directory).isRoot()) {
+            const auto parent = QFileInfo(directory).absolutePath();
+            if (parent == directory)
+                break;
+            directory = parent;
+        }
+        if (QFileInfo::exists(directory))
+            m_watcher.addPath(directory);
+        if (QFileInfo::exists(m_languageFile))
+            m_watcher.addPath(m_languageFile);
+    }
 
-    // Catalogs are compiled in, so only a different language needs a reload.
-    const QString language = readLanguage(m_languageFile);
+    // On Windows use the system's preferred UI languages, not the separate
+    // regional number-format setting or a nonexistent Omarchy config file.
+    const QString language = m_languageFile.isEmpty()
+        ? preferredCatalogLanguage(QLocale::system().uiLanguages(), m_catalogDirectory)
+        : readLanguage(m_languageFile);
     if (language == this->language())
         return;
 

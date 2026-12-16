@@ -86,16 +86,22 @@ Requirements: a C++17 compiler, `cmake`, and Qt 6 (`qt6-base`, `qt6-declarative`
 ## Windows (x64)
 
 Build using Qt 6 with Qt Multimedia and the MSVC x64 kit, Visual Studio Build Tools
-with the C++ workload, CMake, Ninja, and a self-contained Windows FFmpeg build (9.1 tested) with `ffmpeg.exe`
+with the C++ workload, CMake, Ninja, and a self-contained Windows FFmpeg 7.0 or newer build with `ffmpeg.exe`
 and `ffprobe.exe`. In an x64 Visual Studio Developer PowerShell:
 
 ```powershell
 .\bin\build-windows.ps1 -QtRoot C:\Qt\6.10.3\msvc2022_64 -FFmpegBin C:\path\to\ffmpeg\bin -Test -Deploy
 ```
 
-Open `build/Windows-App/quickcut.exe`. Keep the surrounding Qt files and `tools/`
+Open `build/Windows-App/quickcut.exe`. A redeploy removes an old build only if it
+matches its generated inventory. Modified or older untracked builds are kept,
+and the script prints their locations. Keep the surrounding Qt files and `tools/`
 directory with it. This is a local build, not a signed installer or redistributable.
-The Windows app uses Windows file dialogs; the Linux build still uses the desktop
+The Windows app uses your preferred Windows display language and shows export quality in QuickCut before opening the native Save dialog. Very long edits use FFmpeg's `-/filter_complex` file syntax, checked during deployment.
+
+If a Windows export finishes but can't replace an open destination, QuickCut keeps the finished MP4 and shows its location. Close the other app and move the recovered video into place; don't render again. QuickCut cleans up its scratch folder during normal operation. If QuickCut or Windows crashes, check for a hidden `.quickcut-export-*` folder next to the destination. With QuickCut and its FFmpeg process closed, check any video in that folder before manually removing the leftover folder.
+
+The Linux build still uses the desktop
 portal. The same keyboard shortcuts apply.
 
 ## Editing one project on Windows and Linux

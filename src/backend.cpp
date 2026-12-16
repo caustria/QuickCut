@@ -1,6 +1,8 @@
 #include "backend.h"
 
 #include <QCoreApplication>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -45,6 +47,36 @@ QString mp4PathFor(const QString &path) {
         : file.completeBaseName();
     return file.dir().filePath(baseName + QStringLiteral(".mp4"));
 }
+
+#ifdef Q_OS_WIN
+void setScratchHidden(const QString &path, bool hidden) {
+    const auto native = QDir::toNativeSeparators(path).toStdWString();
+    const DWORD attrs = GetFileAttributesW(native.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES)
+        SetFileAttributesW(native.c_str(), hidden ? attrs | FILE_ATTRIBUTE_HIDDEN
+                                                 : attrs & ~FILE_ATTRIBUTE_HIDDEN);
+}
+
+QString recoverEncodedVideo(ExportScratch *scratch, const QString &tmpPath,
+                            const QString &outPath) {
+    if (!QFileInfo(tmpPath).isFile() || QFileInfo(tmpPath).size() == 0)
+        return {};
+    const QFileInfo target(outPath);
+    const QString id = QFileInfo(scratch->directory.path()).fileName().section('-', -1);
+    // Keep a visible sibling if possible, without overwriting any other file.
+    const QString recovery = target.dir().filePath(QStringLiteral("QuickCut-recovered-%1.mp4").arg(id));
+    const auto from = QDir::toNativeSeparators(tmpPath).toStdWString();
+    const auto to = QDir::toNativeSeparators(recovery).toStdWString();
+    if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH))
+        return QDir::toNativeSeparators(recovery);
+    // For example, directory permissions changed after encoding. Keep the
+    // exact existing video even if we cannot create a new directory entry.
+    scratch->directory.setAutoRemove(false);
+    setScratchHidden(scratch->directory.path(), false);
+    QFile::remove(scratch->directory.filePath(QStringLiteral("filters.txt")));
+    return QDir::toNativeSeparators(tmpPath);
+}
+#endif
 
 bool replaceWithTemp(const QString &tmpPath, const QString &outPath) {
 #ifdef Q_OS_WIN
@@ -125,7 +157,15 @@ Backend::~Backend() {
         QFile::remove(m_framePart);
 }
 
+bool Backend::fileDialogOpen() const { return m_filePicker->pending(); }
+
+void Backend::copyExportPath(const QString &path) {
+    if (auto *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(path);
+}
+
 void Backend::wireFilePicker() {
+    connect(m_filePicker, &FilePicker::pendingChanged, this, &Backend::fileDialogChanged);
     connect(m_filePicker, &FilePicker::openSelected, this, [this](const QUrl &url) {
         if (std::exchange(m_adding, false)) {
             addVideo(url, m_addAt);
@@ -532,13 +572,26 @@ void Backend::addVideoDialog(double t) {
     m_filePicker->openVideo();
 }
 
-void Backend::exportDialog() {
-    if (busy() || m_filePicker->pending() || m_videos.isEmpty())
+QVariantList Backend::exportQualityChoices() const {
+    QVariantList choices;
+#ifdef Q_OS_WIN
+    if (!m_videos.isEmpty()) {
+        const auto &frame = m_videos.value(m_timeline.clips().value(0).source).info;
+        for (int height : exportHeights(frame.width, frame.height))
+            choices.append(height);
+    }
+#endif
+    return choices;
+}
+
+void Backend::exportDialog(int selectedHeight) {
+    if (busy() || fileDialogOpen() || m_videos.isEmpty())
         return;
 
     m_exportDialogClips = m_timeline.clips();
     const ffmpeg::VideoInfo &frame = m_videos.value(m_exportDialogClips.value(0).source).info;
-    m_filePicker->exportVideo(suggestedExportUrl(), exportHeights(frame.width, frame.height));
+    const auto heights = exportHeights(frame.width, frame.height);
+    m_filePicker->exportVideo(suggestedExportUrl(), heights, heights.contains(selectedHeight) ? selectedHeight : 0);
 }
 
 void Backend::stepFrame(double t, int direction) {
@@ -767,12 +820,15 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
         return;
     }
     const QString tmpPath = scratch->directory.filePath(QStringLiteral("video.mp4"));
+#ifdef Q_OS_WIN
+    setScratchHidden(scratch->directory.path(), true);
+#endif
     const ffmpeg::VideoInfo &frame = m_videos[frameSource].info;
     QStringList args = ffmpeg::trimArgs(segments, tmpPath, frame.width, frame.height, scaleHeight);
 
 #ifdef Q_OS_WIN
     // CreateProcessW includes the graph in its 32767 UTF-16 code-unit limit.
-    // Keep short commands unchanged. For longer ones, FFmpeg 9.1 reads the
+    // Keep short commands unchanged. For longer ones, FFmpeg reads the
     // value of -filter_complex from a UTF-8 file via its -/option syntax.
     const auto estimatedLength = [&] {
         // QProcess quotes whitespace and escapes embedded quotes. Count
@@ -820,7 +876,10 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
     // QProcess's destructor tears down the child before QObject destroys
     // its children. Backend disconnections don't release this ownership.
     scratch->setParent(proc);
-    scratch.release();
+    auto *exportScratch = scratch.release();
+#ifndef Q_OS_WIN
+    Q_UNUSED(exportScratch);
+#endif
     auto completed = std::make_shared<bool>(false);
 
     // ffmpeg -progress writes key=value blocks to stdout as it encodes;
@@ -845,7 +904,11 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
             });
 
     connect(proc, &QProcess::finished, this,
-            [this, proc, outPath, tmpPath, completed, clips](int code, QProcess::ExitStatus exitStatus) {
+            [this, proc, outPath, tmpPath, completed, clips
+#ifdef Q_OS_WIN
+             , exportScratch
+#endif
+            ](int code, QProcess::ExitStatus exitStatus) {
                 if (*completed)
                     return;
                 *completed = true;
@@ -860,6 +923,15 @@ void Backend::exportClips(const QUrl &dst, const edit::Clips &clips, int scaleHe
                     return;
                 }
                 if (!replaceWithTemp(tmpPath, outPath)) {
+#ifdef Q_OS_WIN
+                    const auto recovery = recoverEncodedVideo(exportScratch, tmpPath, outPath);
+                    if (!recovery.isEmpty()) {
+                        setBusy(false);
+                        setStatus(QString());
+                        emit exportRecovered(recovery);
+                        return;
+                    }
+#endif
                     failExport(tmpPath, tr("Could not write the exported file."));
                     return;
                 }

@@ -45,12 +45,4 @@ Button {
             : control.primary ? Qt.darker(theme.accent, 1.15) : "#3a3a3e"
     }
     HoverHandler { cursorShape: Qt.PointingHandCursor }
-    Shortcut {
-        sequences: [control.mnemonic, "Alt+" + control.mnemonic]
-        enabled: control.visible && control.mnemonic !== ""
-        context: Qt.ApplicationShortcut
-        // Q both asks to quit and answers Quit: holding it must not do both.
-        autoRepeat: false
-        onActivated: control.clicked()
-    }
 }

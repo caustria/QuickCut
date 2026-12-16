@@ -2,6 +2,7 @@
 
 #ifdef Q_OS_WIN
 #include <QApplication>
+#include <windows.h>
 #else
 #include <QDBusConnection>
 #include <QDBusContext>
@@ -120,7 +121,7 @@ public:
     int projectOpenCount = 0;
     QUrl projectSaveUrl;
 
-    void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) override {
+    void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int = 0) override {
         ++exportCount;
         lastSuggestedUrl = suggestedUrl;
         lastScaleHeights = scaleHeights;
@@ -158,6 +159,7 @@ class ShortcutBackend : public QObject {
     Q_PROPERTY(QUrl source READ source NOTIFY infoChanged)
     Q_PROPERTY(QVariantList videos READ videos NOTIFY videosChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool fileDialogOpen READ fileDialogOpen NOTIFY fileDialogChanged)
     Q_PROPERTY(bool probing READ probing NOTIFY busyChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY busyChanged)
     Q_PROPERTY(QUrl projectUrl READ projectUrl NOTIFY projectChanged)
@@ -196,7 +198,12 @@ public:
         ++addCount;
         lastAddAt = t;
     }
-    Q_INVOKABLE void exportDialog() {
+    bool fileDialogOpen() const { return m_fileDialogOpen; }
+    void setFileDialogOpen(bool open) { m_fileDialogOpen = open; emit fileDialogChanged(); }
+    Q_INVOKABLE QVariantList exportQualityChoices() const { return qualityChoices; }
+    Q_INVOKABLE void copyExportPath(const QString &) {}
+    Q_INVOKABLE void exportDialog(int height = 0) {
+        exportHeight = height;
         ++exportCount;
         exportedClips = timeline.clips();
     }
@@ -226,6 +233,8 @@ public:
     int addCount = 0;
     double lastAddAt = -1;
     int exportCount = 0;
+    int exportHeight = -1;
+    QVariantList qualityChoices;
 
 signals:
     void projectChanged();
@@ -234,9 +243,11 @@ signals:
     void infoChanged();
     void videosChanged();
     void busyChanged();
+    void fileDialogChanged();
     void statusChanged();
     void exportDone(const QString &path);
     void exportFailed(const QString &message);
+    void exportRecovered(const QString &path);
     void frameStepped(double from, double to);
     void frameStepFailed(const QString &message);
     void frameSaved(const QString &path);
@@ -252,6 +263,7 @@ private:
     bool m_probing = false;
     QUrl m_projectUrl;
     bool m_exporting = false;
+    bool m_fileDialogOpen = false;
 };
 
 // All of the first video: what a freshly loaded one edits.
@@ -366,6 +378,10 @@ private slots:
     void overlappingPickerPreservesAddContext();
     void windowsProjectAvoidsDecoyAndPreservesExternalPath();
     void windowsManyCutsExport();
+    void windowsLockedExportKeepsEncodedVideo_data();
+    void windowsLockedExportKeepsEncodedVideo();
+    void qmlExportQualityBlocksEditingKeys();
+    void translatorUsesPreferredCatalog();
     void badProjectKeepsCurrentEdit();
     void projectPickerSeparatesSaveFromExport();
     void qmlProjectShortcutsAndDirtyPrompt();
@@ -821,15 +837,41 @@ void BackendTests::portableProjectUsesSlashRelativePaths() {
     invalid.close();
     QVERIFY(!projectfile::read(moved, &loaded, &error));
     QVERIFY(error.contains(incompatible));
+
+    QVERIFY(invalid.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    const QString escaping = QStringLiteral("../outside.mp4");
+    changed.insert("sources", QJsonArray{escaping});
+    QVERIFY(invalid.write(QJsonDocument(changed).toJson()) > 0);
+    invalid.close();
+    QVERIFY(!projectfile::read(moved, &loaded, &error));
+    QVERIFY(error.contains(escaping));
 }
 
 void BackendTests::portableProjectExchange() {
     // Optional interop fixture: each native test executable reads the exact
     // other platform's bytes from a local copy and saves its own v1 result.
-    const auto input = qEnvironmentVariable("QUICKCUT_EXCHANGE_INPUT");
-    const auto output = qEnvironmentVariable("QUICKCUT_EXCHANGE_OUTPUT");
-    if (input.isEmpty() || output.isEmpty())
-        QSKIP("Cross-platform fixture not configured");
+    QString input = qEnvironmentVariable("QUICKCUT_EXCHANGE_INPUT");
+    QString output = qEnvironmentVariable("QUICKCUT_EXCHANGE_OUTPUT");
+    QCOMPARE(input.isEmpty(), output.isEmpty());
+    QTemporaryDir fixture;
+    if (input.isEmpty()) {
+        QVERIFY(fixture.isValid());
+        QVERIFY(QDir(fixture.path()).mkpath(QStringLiteral("M\u00e9dia")));
+        const auto first = makeVideo(QStringLiteral("project-source1.mp4"), 1.0, false, "32x32", "30");
+        const auto second = makeVideo(QStringLiteral("project-source2.mp4"), 1.0, true, "32x32", "30");
+        QVERIFY(!first.isEmpty());
+        QVERIFY(!second.isEmpty());
+        projectfile::Project project;
+        project.sources = {fixture.filePath(QStringLiteral("T\u00e4ke.mp4")),
+                           fixture.filePath(QStringLiteral("M\u00e9dia/\u6f22\u5b57.mp4"))};
+        QVERIFY(QFile::copy(first, project.sources[0]));
+        QVERIFY(QFile::copy(second, project.sources[1]));
+        project.clips = {{0, 0, 0.3}, {1, 0.1, 0.85}, {0, 0.5, 1.0}};
+        input = fixture.filePath(QStringLiteral("source.omacut"));
+        output = fixture.filePath(QStringLiteral("reopened.omacut"));
+        QString error;
+        QVERIFY2(projectfile::write(input, project, &error), qPrintable(error));
+    }
     const auto inputUrl = QUrl::fromLocalFile(input);
     const auto outputUrl = QUrl::fromLocalFile(output);
     QVERIFY(QFileInfo(input).absolutePath() == QFileInfo(output).absolutePath());
@@ -880,7 +922,8 @@ void BackendTests::portableProjectExchange() {
     double expectedDuration = 0;
     for (const auto &clip : saved.clips)
         expectedDuration += clip.out - clip.in;
-    QVERIFY(qAbs(info.duration - expectedDuration) < 0.16);
+    QVERIFY2(qAbs(info.duration - expectedDuration) < 0.16,
+             qPrintable(QStringLiteral("actual %1, expected %2").arg(info.duration).arg(expectedDuration)));
 }
 
 void BackendTests::overlappingPickerPreservesAddContext() {
@@ -922,6 +965,28 @@ void BackendTests::windowsProjectAvoidsDecoyAndPreservesExternalPath() {
     QVERIFY2(projectfile::read(path, &loaded, &error), qPrintable(error));
     QCOMPARE(loaded.sources, source.sources);
 
+    QVERIFY(QDir(dir.path()).mkpath("Media"));
+    QVERIFY(QFile::copy(videoUrl().toLocalFile(), dir.filePath("Media/FirstTake.mp4")));
+    source.sources = {dir.filePath("media/firsttake.mp4")};
+    QVERIFY2(projectfile::write(path, source, &error), qPrintable(error));
+    QFile casing(path);
+    QVERIFY(casing.open(QIODevice::ReadOnly));
+    QCOMPARE(QJsonDocument::fromJson(casing.readAll()).object().value("sources").toArray(),
+             QJsonArray{QStringLiteral("Media/FirstTake.mp4")});
+    casing.close();
+    QVERIFY2(projectfile::read(path, &loaded, &error), qPrintable(error));
+    QCOMPARE(loaded.sources, QStringList{dir.filePath("Media/FirstTake.mp4")});
+
+    const QString longDir = QStringList(5, QString(44, 'N')).join('/');
+    const QString actualLongPath = dir.filePath(longDir + "/LongTake.mp4");
+    QVERIFY(actualLongPath.size() >= MAX_PATH);
+    QVERIFY(QDir(dir.path()).mkpath(longDir));
+    QVERIFY(QFile::copy(videoUrl().toLocalFile(), actualLongPath));
+    source.sources = {dir.filePath(longDir.toLower() + "/longtake.mp4")};
+    QVERIFY2(projectfile::write(path, source, &error), qPrintable(error));
+    QVERIFY2(projectfile::read(path, &loaded, &error), qPrintable(error));
+    QCOMPARE(loaded.sources, QStringList{actualLongPath});
+
     QFile json(path);
     QVERIFY(json.open(QIODevice::WriteOnly | QIODevice::Truncate));
     QVERIFY(json.write(R"({"format":"omacut","version":1,"sources":["Take.mp4"],"clips":[{"source":0,"in":0.125,"out":0.75}]})") > 0);
@@ -944,11 +1009,23 @@ void BackendTests::windowsManyCutsExport() {
 #ifndef Q_OS_WIN
     QSKIP("Windows process command-line limit");
 #else
-    if (!qEnvironmentVariableIsSet("QUICKCUT_EXCHANGE_INPUT"))
-        QSKIP("Cross-platform fixture not configured");
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    const auto input = qEnvironmentVariable("QUICKCUT_EXCHANGE_INPUT");
+    const auto first = makeVideo(QStringLiteral("mixed-source-silent.mp4"), 1.0, false, "32x32", "24");
+    const auto second = makeVideo(QStringLiteral("mixed-source-audio.mp4"), 1.0, true, "32x32", "24");
+    QVERIFY(!first.isEmpty());
+    QVERIFY(!second.isEmpty());
+    const QString nested(65, QLatin1Char('a'));
+    QVERIFY(QDir(dir.path()).mkpath(nested));
+    projectfile::Project project;
+    project.sources = {dir.filePath(nested + QStringLiteral("/First take.mp4")),
+                       dir.filePath(nested + QStringLiteral("/Second take.mp4"))};
+    QVERIFY(QFile::copy(first, project.sources[0]));
+    QVERIFY(QFile::copy(second, project.sources[1]));
+    project.clips = {{0, 0, 1}, {1, 0, 1}};
+    const auto input = dir.filePath(QStringLiteral("mixed.omacut"));
+    QString error;
+    QVERIFY2(projectfile::write(input, project, &error), qPrintable(error));
     ThumbProvider provider;
     Backend backend(&provider, new FakeFilePicker);
     QVERIFY(backend.loadProject(QUrl::fromLocalFile(input)));
@@ -956,7 +1033,7 @@ void BackendTests::windowsManyCutsExport() {
     QCOMPARE(backend.videoList().size(), 2);
     edit::Clips cuts;
     for (int i = 0; i < 120; ++i)
-        cuts.append({i % 2, 0.25, 0.5});
+        cuts.append({i % 2, 0.0, 0.25});
     const auto dest = dir.filePath("many.mp4");
     const auto neighbor = dest + QStringLiteral(".omacut-part.mp4");
     QFile oldPart(neighbor);
@@ -994,6 +1071,127 @@ void BackendTests::windowsManyCutsExport() {
     QCOMPARE(prev.readAll(), before);
 
 #endif
+}
+
+void BackendTests::windowsLockedExportKeepsEncodedVideo_data() {
+    QTest::addColumn<bool>("blockRecoveryRename");
+    QTest::newRow("save as sibling") << false;
+#ifdef Q_OS_WIN
+    QTest::newRow("keep in scratch") << true;
+#endif
+}
+
+void BackendTests::windowsLockedExportKeepsEncodedVideo() {
+#ifndef Q_OS_WIN
+    QSKIP("Windows file sharing semantics");
+#else
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFETCH(bool, blockRecoveryRename);
+    const auto path = dir.filePath(QStringLiteral("already playing.mp4"));
+    QFile old(path);
+    QVERIFY(old.open(QIODevice::WriteOnly));
+    QCOMPARE(old.write("original"), 8);
+    old.close();
+
+    const auto lock = std::unique_ptr<void, decltype(&CloseHandle)>(
+        CreateFileW(QDir::toNativeSeparators(path).toStdWString().c_str(),
+                    GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, nullptr), CloseHandle);
+    QVERIFY(lock.get() != INVALID_HANDLE_VALUE);
+
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    QSignalSpy recovered(&backend, &Backend::exportRecovered);
+    QSignalSpy failed(&backend, &Backend::exportFailed);
+    QSignalSpy done(&backend, &Backend::exportDone);
+    backend.exportClips(QUrl::fromLocalFile(path), backend.timeline()->clips());
+    const auto folders = QDir(dir.path()).entryList({".quickcut-export-*"}, QDir::Dirs | QDir::Hidden);
+    QCOMPARE(folders.size(), 1);
+    const auto scratchPath = dir.filePath(folders.first());
+    const auto scratchNative = QDir::toNativeSeparators(scratchPath).toStdWString();
+    const auto attrs = GetFileAttributesW(scratchNative.c_str());
+    QVERIFY(attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN));
+    const auto sibling = dir.filePath(QStringLiteral("QuickCut-recovered-%1.mp4").arg(folders.first().section('-', -1)));
+    if (blockRecoveryRename) {
+        QFile collision(sibling);
+        QVERIFY(collision.open(QIODevice::WriteOnly));
+        QCOMPARE(collision.write("keep me"), 7);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(recovered.count() || failed.count() || done.count(), 30000);
+    QCOMPARE(recovered.count(), 1);
+    QVERIFY(failed.isEmpty() && done.isEmpty());
+    QVERIFY(!backend.busy());
+    QVERIFY(old.open(QIODevice::ReadOnly));
+    QCOMPARE(old.readAll(), QByteArray("original"));
+    const auto kept = QDir::fromNativeSeparators(recovered.first().first().toString());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(kept, blockRecoveryRename ? QDir(scratchPath).filePath("video.mp4") : sibling);
+    QVERIFY(ffmpeg::probe(kept).ok);
+    if (blockRecoveryRename) {
+        const auto currentAttrs = GetFileAttributesW(scratchNative.c_str());
+        QVERIFY(currentAttrs != INVALID_FILE_ATTRIBUTES && !(currentAttrs & FILE_ATTRIBUTE_HIDDEN));
+        QFile collision(sibling);
+        QVERIFY(collision.open(QIODevice::ReadOnly));
+        QCOMPARE(collision.readAll(), QByteArray("keep me"));
+    } else {
+        QTRY_VERIFY(QDir(dir.path()).entryList({".quickcut-export-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+    }
+#endif
+}
+
+void BackendTests::qmlExportQualityBlocksEditingKeys() {
+    ShortcutBackend backend(videoUrl(), 1.0);
+    backend.timeline.split(0.5);
+    backend.qualityChoices = {1080, 720};
+    QmlHarness harness(backend);
+    auto *window = harness.window();
+    auto *bar = harness.editBar();
+    QVERIFY(window && bar);
+    auto *player = window->findChild<QMediaPlayer *>();
+    QVERIFY(player);
+    QTRY_VERIFY(window->isActive());
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+    const auto clips = backend.timeline.clips();
+    const auto playhead = bar->property("playheadSec");
+    QTest::keyClick(window, Qt::Key_7);
+    QTest::keyClick(window, Qt::Key_X);
+    QTest::keyClick(window, Qt::Key_Space);
+    QCOMPARE(bar->property("playheadSec"), playhead);
+    QCOMPARE(backend.timeline.clips(), clips);
+    QVERIFY(player->playbackState() != QMediaPlayer::PlayingState);
+    QCOMPARE(backend.exportCount, 1); // Space chose the focused Original.
+    QCOMPARE(backend.exportHeight, 0);
+
+    backend.setFileDialogOpen(true);
+    QTest::keyClick(window, Qt::Key_X);
+    QCOMPARE(backend.timeline.clips(), clips);
+    backend.setFileDialogOpen(false);
+
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+    QTest::keyClick(window, Qt::Key_Right);
+    QTest::keyClick(window, Qt::Key_Right);
+    QTest::keyClick(window, Qt::Key_Return);
+    QCOMPARE(backend.exportHeight, 720);
+    QCOMPARE(backend.exportCount, 2);
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(!window->property("exportQualityVisible").toBool());
+    QCOMPARE(backend.exportCount, 2);
+}
+
+void BackendTests::translatorUsesPreferredCatalog() {
+    const QString directory = QFileInfo(QString::fromUtf8(__FILE__)).dir().absoluteFilePath("../src/i18n");
+    QCOMPARE(Translator::preferredCatalogLanguage({"tlh-Latn", "fr-CA", "de-DE"}, directory), "fr");
+    QCOMPARE(Translator::preferredCatalogLanguage({"pt-Latn-BR"}, directory), "pt-BR");
+    QCOMPARE(Translator::preferredCatalogLanguage({"zh-Hant-HK"}, directory), "zh-TW");
+    QCOMPARE(Translator::preferredCatalogLanguage({"zh-Hans-CN"}, directory), "zh-CN");
+    QCOMPARE(Translator::preferredCatalogLanguage({"en-US", "de-DE"}, directory), "en");
 }
 
 void BackendTests::projectReopensAndKeepsCuts() {
@@ -3156,7 +3354,8 @@ void BackendTests::qmlQuitAsksWhileExporting() {
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), false, 3000);
     QVERIFY(window->isVisible());
 
-    // Closing the window asks the same, and the question goes away with the export.
+    // Closing asks the same thing. When export ends while the confirmation
+    // is up, its hidden Quit mnemonic must stop competing with the Q shortcut.
     window->close();
     QTRY_COMPARE_WITH_TIMEOUT(window->property("quitConfirmVisible").toBool(), true, 3000);
     QVERIFY(window->isVisible());

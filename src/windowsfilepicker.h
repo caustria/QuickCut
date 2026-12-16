@@ -13,7 +13,7 @@ public:
     void openVideo() override;
     void openProject() override;
     void saveProject(const QUrl &suggestedUrl) override;
-    void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights) override;
+    void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int selectedHeight) override;
 
 private:
     enum class Action { OpenVideo, OpenProject, SaveProject, Export };
