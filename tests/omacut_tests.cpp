@@ -495,6 +495,7 @@ private slots:
     void qmlCompactShortClipsShareBoundary();
     void qmlCompactZoomedKeepsScale();
     void qmlCompactPressKeepsFramesAndClampsReveal();
+    void qmlCompactSharesFirstThumbnailGrid();
     void qmlTrimKeepsTheTimelineScale();
     void qmlZoomingOutRestoresTheFilmstrip();
     void qmlTimelineViewDependsOnlyOnTheEdit_data();
@@ -5605,6 +5606,48 @@ static QList<QPair<double, double>> coveredSpans(QQuickItem *editBar) {
 }
 
 }  // namespace
+
+void BackendTests::qmlCompactSharesFirstThumbnailGrid() {
+    ShortcutBackend backend(placeholderUrl(m_dir), 200.0);
+    QmlHarness harness(backend);
+    QQuickWindow *window = showEditor(harness, backend);
+    QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setGeometry(QRect(0, 0, 1000, 720));
+    QQuickItem *bar = harness.editBar();
+    QTRY_COMPARE(window->width(), 1000);
+    QTest::keyClick(window, Qt::Key_C);
+    QTRY_VERIFY(bar->property("compact").toBool());
+    bar->setProperty("zoomRange", QVariantMap{{"start", 0.0}, {"end", 25.0}});
+    bar->setProperty("zoomed", true);
+    const double step = bar->property("frameStep").toDouble();
+    const double shortIn = 3.25 * step;
+    const double shortOut = shortIn + 0.25 * step;
+    backend.timeline.restore({200.0}, {
+        {0, 0.33 * step, 2.4 * step}, {0, shortIn, shortOut},
+        {0, 50.0, 50.1}, {0, 60.0, 100.0}, {0, 150.0, 165.0}
+    });
+    const auto clips = itemsNamed(bar, "clip");
+    QCOMPARE(clips.size(), 5);
+    const auto firstFrames = framesOf(clips[0]);
+    QVERIFY(!firstFrames.isEmpty());
+    const auto first = std::min_element(firstFrames.keyBegin(), firstFrames.keyEnd(),
+        [bar](QQuickItem *a, QQuickItem *b) {
+            return a->mapToItem(bar, QPointF()).x() < b->mapToItem(bar, QPointF()).x();
+        });
+    const auto sourceMs = [](QQuickItem *image) {
+        return image->property("source").toUrl().path().section(QLatin1Char('/'), -1).toLongLong();
+    };
+    QCOMPARE(sourceMs(*first), qRound64(step * 1000.0));
+    QVERIFY((*first)->mapToItem(bar, QPointF()).x() <= clips[0]->x() + 3.0);
+    QVERIFY((*first)->mapToItem(bar, QPointF((*first)->width(), 0)).x() > clips[0]->x() + 3.0);
+    const auto shortFrames = framesOf(clips[1]);
+    QCOMPARE(shortFrames.size(), 1);
+    QCOMPARE(sourceMs(*shortFrames.keyBegin()), qRound64(shortIn * 1000.0));
+    QVERIFY(clips[2]->width() <= 6.0);
+    QVERIFY(framesOf(clips[2]).isEmpty());
+    QVERIFY(clips[4]->x() >= bar->width());
+    QVERIFY(framesOf(clips[4]).isEmpty());
+}
 
 void BackendTests::qmlCompactPressKeepsFramesAndClampsReveal() {
     ShortcutBackend backend(placeholderUrl(m_dir), 20.0);
