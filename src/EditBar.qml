@@ -50,6 +50,7 @@ Item {
     property color accentForeground: "black"
     property bool zoomed: false
     property bool compact: false
+    onCompactChanged: if (area) Qt.callLater(area.refreshHover)
     // Frozen at zoom time, so the view doesn't shift under an edit.
     property var zoomRange: ({ start: 0, end: 0 })
     readonly property real viewStartSec: zoomRange.start
@@ -145,7 +146,12 @@ Item {
     readonly property bool canRestoreStagedEdge: trimming && !!area.staged && !!area.staged.run
     readonly property bool restoringLeftEdge: area.leftEdge
     function restoreStagedEdge() {
-        if (canRestoreStagedEdge) area.trimToSourceTime(area.staged.limit)
+        if (!canRestoreStagedEdge) return
+        area.trimToSourceTime(area.staged.limit)
+        // Re-anchor the gesture to the restored edge. A vertical pointer
+        // slip must not undo the keyboard action or jump on the next move.
+        area.trimPointerX = area.mouseX
+        area.trimOffset = xForTime(area.frozen[area.clipIndex].origin + area.activeTime) - area.mouseX
     }
 
     readonly property real handleW: 14
@@ -247,6 +253,14 @@ Item {
     }
     readonly property var cuts: {
         var result = []
+        if (compact && trimming && area.staged && !area.staged.run) {
+            const was = area.frozen[area.clipIndex], at = positions[area.clipIndex]
+            if (area.leftEdge && at.start - was.start > 1e-9)
+                result.push({ start: was.start, end: at.start })
+            if (!area.leftEdge && was.end - at.end > 1e-9)
+                result.push({ start: at.end, end: was.end })
+            return result
+        }
         for (var r = 0; r < runs.length; ++r) {
             var from = runs[r].from
             if (compact) {
@@ -387,6 +401,9 @@ Item {
                 readonly property var cut: root.cuts[index] || { start: 0, end: 0 }
                 x: Math.round(root.xForTime(cut.start)); width: Math.round(root.xForTime(cut.end)) - x
                 y: root.frameW; height: root.height - 2 * root.frameW
+                // In a zero-reveal trim the unchanged clip Film is above
+                // the track, so mask the trimmed part above it.
+                z: root.compact && root.trimming && !root.canRestoreStagedEdge ? 2 : 0
                 color: root.trackColor; opacity: 0.7
             }
         }
@@ -419,8 +436,7 @@ Item {
                 readonly property bool zeroReveal: root.compact && root.trimming
                     && area.clipIndex === index && !!area.staged && !area.staged.run
                 readonly property var filmAt: zeroReveal ? area.frozen[index] : at
-                Item {
-                    id: filmViewport
+                Film {
                     readonly property real startPx: Math.round(root.xForTime(clipItem.filmAt.start))
                     readonly property real endPx: Math.round(root.xForTime(clipItem.filmAt.end))
                     x: startPx + root.frameW - clipItem.x
@@ -428,28 +444,13 @@ Item {
                     width: Math.max(0, Math.max(4, endPx - startPx) - 2 * root.frameW)
                     height: root.height - 2 * root.frameW
                     clip: true
-                    Film {
-                        anchors.fill: parent
-                        minTime: root.compact ? clipItem.filmAt.start - clipItem.filmAt.origin : -Infinity
-                        film: (root.compact && !(root.canRestoreStagedEdge && area.clipIndex === clipItem.index))
-                            || area.mode === EditBar.Move
-                            ? root.filmOf(clipItem.filmAt.source, clipItem.filmAt.origin,
-                                clipItem.filmAt.start - clipItem.filmAt.origin, clipItem.filmAt.end - clipItem.filmAt.origin)
-                            : root.noFilm
-                        offsetX: filmViewport.startPx + root.frameW
-                    }
-                }
-                Rectangle {
-                    // The frozen strip remains underneath this newly cut
-                    // section, keeping thumbnails still during a zero-reveal trim.
-                    objectName: visible ? "cut" : ""
-                    visible: clipItem.zeroReveal && width > 0
-                    readonly property real liveEnd: Math.round(root.xForTime(clipItem.at.end))
-                    x: area.leftEdge ? filmViewport.startPx - clipItem.x : liveEnd - clipItem.x
-                    y: root.frameW
-                    width: area.leftEdge ? clipItem.x - filmViewport.startPx : filmViewport.endPx - liveEnd
-                    height: root.height - 2 * root.frameW
-                    color: root.trackColor; opacity: 0.7
+                    minTime: root.compact ? clipItem.filmAt.start - clipItem.filmAt.origin : -Infinity
+                    film: (root.compact && !(root.canRestoreStagedEdge && area.clipIndex === clipItem.index))
+                        || area.mode === EditBar.Move
+                        ? root.filmOf(clipItem.filmAt.source, clipItem.filmAt.origin,
+                            clipItem.filmAt.start - clipItem.filmAt.origin, clipItem.filmAt.end - clipItem.filmAt.origin)
+                        : root.noFilm
+                    offsetX: startPx + root.frameW
                 }
                 Rectangle {
                     anchors.fill: parent
@@ -507,6 +508,7 @@ Item {
                 }
                 return Math.max(0, Math.min(root.width - width, px))
             }
+            z: root.compact && root.trimming ? 3 : 0
             y: track.y
             width: 2; height: track.height; color: "white"
         }
@@ -564,6 +566,8 @@ Item {
         property var frozen: []
         property var staged: null
         property int pressedSplit: -1
+        property real trimPointerX: 0
+        property real trimOffset: 0
         property real dragStartPlayhead: 0
         property real pressX: 0
         property real grabOffset: 0
@@ -663,7 +667,9 @@ Item {
             if (mode !== EditBar.Trim) return
             // Unclamped, so the outer handles can reach past the timeline's
             // ends to restore footage trimmed off earlier.
-            var free = root.windowStart + (mouse.x + (staged ? staged.offset : 0))
+            if (staged && mouse.x === trimPointerX) return
+            trimPointerX = mouse.x
+            var free = root.windowStart + (mouse.x + trimOffset)
                 / (staged ? root.pxPerSec : Math.max(root.pxPerSec, 0.001))
             trimToSourceTime(snap(free) - frozen[clipIndex].origin)
         }
@@ -678,6 +684,7 @@ Item {
                 }
                 return
             }
+            hover(mouse.x, mouse.y)
             root.timeline.clearSelection()
             if (removeHovered) { mode = EditBar.Remove; return }
             var hit = hitTest(mouse.x)
@@ -686,6 +693,8 @@ Item {
                 leftEdge = hit.left
                 pressedSplit = hit.split
                 staged = root.compact ? root.stageTrim(clipIndex, leftEdge, mouse.x) : null
+                trimPointerX = mouse.x
+                trimOffset = staged ? staged.offset : 0
                 frozen = staged ? staged.frozen : root.layout
                 dragStartPlayhead = root.trackTimeOn(root.playheadSec, frozen)
                 activeTime = leftEdge ? root.clips[clipIndex].in : root.clips[clipIndex].out
@@ -748,6 +757,11 @@ Item {
             if (hit.split >= 0) root.timeline.joinClips(hit.split)
             else root.timeline.split(root.sequenceTime(root.timeForX(mouse.x)))
             hover(mouse.x, mouse.y)
+        }
+        function refreshHover() {
+            if (mode !== EditBar.Idle) return
+            if (containsMouse && root.enabled) hover(mouseX, mouseY)
+            else unhover()
         }
         function unhover() { clipHovered = -1; splitHovered = -1; removeHovered = false; onHandle = false; cursorShape = Qt.ArrowCursor }
         onExited: unhover()
