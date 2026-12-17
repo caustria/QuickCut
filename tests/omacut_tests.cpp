@@ -3424,7 +3424,7 @@ void BackendTests::qmlCompactEdgeHandleMakesRoom() {
 }
 
 void BackendTests::qmlCompactShortClipsShareBoundary() {
-    ShortcutBackend backend(placeholderUrl(m_dir), 20.0);
+    ShortcutBackend backend(placeholderUrl(m_dir), 80.0);
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
@@ -3433,12 +3433,12 @@ void BackendTests::qmlCompactShortClipsShareBoundary() {
     QTRY_VERIFY(bar->property("compact").toBool());
     // On each side of the shared boundary, a pixel belongs to its own clip
     // even when both frames render at the minimum four-pixel width.
-    const double length = 3.5 * 18.0 / bar->width();
-    const edit::Clips clips{{0, 0.0, 8.0}, {0, 8.5, 8.5 + length},
-                            {0, 9.0 + length, 9.0 + 2.0 * length},
-                            {0, 10.0 + 2.0 * length, 20.0}};
+    const double length = 3.5 * 72.0 / bar->width();
+    const edit::Clips clips{{0, 0.0, 32.0}, {0, 34.0, 34.0 + length},
+                            {0, 36.0 + length, 36.0 + 2.0 * length},
+                            {0, 40.0 + 2.0 * length, 80.0}};
     for (bool left : {false, true}) {
-        backend.timeline.restore({20.0}, clips);
+        backend.timeline.restore({80.0}, clips);
         const double boundary = clipPlace(bar, 1).second * bar->property("pxPerSec").toDouble();
         const QPointF scene = bar->mapToScene(QPointF(boundary, bar->height() / 2));
         const QPoint grab(qFloor(scene.x()) + (left ? 1 : 0), qRound(scene.y()));
