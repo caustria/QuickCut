@@ -532,6 +532,14 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: editBar.restoringLeftEdge ? "Home" : "End"
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: editBar.enabled && editBar.canRestoreStagedEdge
+        onActivated: editBar.restoreStagedEdge()
+    }
+
+    Shortcut {
         sequence: "F"
         context: Qt.ApplicationShortcut
         autoRepeat: false

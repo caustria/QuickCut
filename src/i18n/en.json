@@ -93,6 +93,8 @@
   "Zoom to the clip": "Zoom to the clip",
   "compact": "compact",
   "Compact timeline": "Compact timeline",
+  "Home: restore all": "Home: restore all",
+  "End: restore all": "End: restore all",
   "zoomed": "zoomed",
   "A project clip extends past the end of %1.": "A project clip extends past the end of %1.",
   "Choose a local .omacut file that is not a source video.": "Choose a local .omacut file that is not a source video.",
