@@ -46,7 +46,7 @@ See [REVIEW.md](REVIEW.md) for scope, build instructions, and the review checkli
 
 ## Editing
 
-The timeline shows your clips in the order they play, each framed with a handle at both ends over its own filmstrip. In the default footage view, trimmed footage stays dimmed between clips. Drag a handle back over that footage to restore it without shifting other clips. In compact view (**C**), the kept clips sit together until you press a trim handle to reveal reachable footage. Releasing the handle closes the gaps again. Both views play and export only the kept clips.
+The timeline starts in compact view: kept clips sit together in playback order. Press a trim handle to reveal footage you can restore, then release to close the gap. Press **C** to switch to footage view, where trimmed footage stays dimmed between clips and dragging a handle restores it without shifting other clips. Press **C** again to return to compact view. Both views play and export only the kept clips.
 
 - **Double-click a clip** to split it there.
 - **Drag a handle** to trim that clip. A trimmed clip can grow back into its video, up to either end.

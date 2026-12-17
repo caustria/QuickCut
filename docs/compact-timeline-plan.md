@@ -1,7 +1,8 @@
 # Implemented plan: compact timeline with staged handle drags
 
-For the current interaction and later refinements, see
-[Compact timeline implementation](compact-timeline-implementation.md).
+This records the initial implementation. Compact is now the default on launch;
+see [Compact timeline implementation](compact-timeline-implementation.md)
+for the current interaction and later refinements.
 
 Implementation brief for QuickCut (Qt 6 / QML + C++, Linux and Windows).
 Base: `master` at `ad84746`. Work on a new branch off `master`, for example

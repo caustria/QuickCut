@@ -24,7 +24,7 @@ ApplicationWindow {
     property var audioOutput: null
     property string noticeText: ""
     property bool helpVisible: false
-    property bool compactTimeline: false
+    property bool compactTimeline: true
     property bool quitConfirmVisible: false
     property bool openConfirmVisible: false
     property bool exportQualityVisible: false

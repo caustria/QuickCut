@@ -1,8 +1,8 @@
 # Compact timeline implementation notes
 
 This accompanies the [implemented compact timeline plan](compact-timeline-plan.md).
-Footage remains the default; **C** switches views and
-resets zoom, without writing a preference or editing the project.
+Compact is the default on each launch. **C** switches to footage view and
+back, resetting zoom without writing a preference or editing the project.
 
 - The staged handle reveals its reachable source range on press. A true split
   does not bump or reload its existing filmstrip.

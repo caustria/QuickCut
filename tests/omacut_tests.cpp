@@ -2955,6 +2955,7 @@ void BackendTests::qmlSpaceChordsSetTheClipEdges() {
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
 
     // Park the playhead at 15 s and pull the end in to it.
     for (int i = 0; i < 3; ++i)
@@ -3303,6 +3304,7 @@ void BackendTests::qmlZoomFocusesTheClip() {
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
     QQuickItem *editBar = harness.editBar();
 
     // Zoom from inside the 5..15 clip: it fills 80% of the track, so the
@@ -3359,6 +3361,7 @@ void BackendTests::qmlTrimKeepsTheTimelineScale() {
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
     QQuickItem *editBar = harness.editBar();
     QTRY_COMPARE_WITH_TIMEOUT(editBar->property("windowEnd").toDouble(), 20.0, 3000);
 
@@ -3398,6 +3401,7 @@ void BackendTests::qmlTrackRefitsAfterRemovingClips() {
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
     QQuickItem *editBar = harness.editBar();
 
     // Out of order, the pieces lay out past the video's length...
@@ -3441,12 +3445,8 @@ void BackendTests::qmlCompactTimelineClosesGaps() {
     backend.timeline.setClip(0, 0.0, 6.0);
     backend.timeline.setClip(1, 14.0, 18.0);
     const auto clips = backend.timeline.clips();
-    QCOMPARE(clipPlace(bar, 1), qMakePair(14.0, 18.0));
-    QTest::keyClick(window, Qt::Key_Z);
-    QTRY_VERIFY(bar->property("zoomed").toBool());
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
-    QVERIFY(!bar->property("zoomed").toBool());
+    // A fresh editor starts compact; the first C reveals the footage view.
+    QVERIFY(bar->property("compact").toBool());
     QCOMPARE(clipPlace(bar, 0), qMakePair(0.0, 6.0));
     QCOMPARE(clipPlace(bar, 1), qMakePair(6.0, 10.0));
     QVERIFY(itemsNamed(bar, "cut").isEmpty());
@@ -3457,6 +3457,13 @@ void BackendTests::qmlCompactTimelineClosesGaps() {
     QTRY_VERIFY(!bar->property("compact").toBool());
     QVERIFY(!bar->property("zoomed").toBool());
     QCOMPARE(clipPlace(bar, 1), qMakePair(14.0, 18.0));
+    QVERIFY(!itemsNamed(bar, "cut").isEmpty());
+    QTest::keyClick(window, Qt::Key_Z);
+    QTRY_VERIFY(bar->property("zoomed").toBool());
+    QTest::keyClick(window, Qt::Key_C);
+    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(!bar->property("zoomed").toBool());
+    QCOMPARE(clipPlace(bar, 1), qMakePair(6.0, 10.0));
     QCOMPARE(backend.timeline.clips(), clips);
 }
 
@@ -3469,8 +3476,7 @@ void BackendTests::qmlCompactHandleBumpsOutOnPress() {
     backend.timeline.split(10.0);
     backend.timeline.setClip(0, 0.0, 8.0);
     backend.timeline.setClip(1, 12.0, 20.0);
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(bar->property("compact").toBool());
     const double scale = bar->property("pxPerSec").toDouble();
     const double boundary = 8 * scale;
     auto pixels = [bar](double t) {
@@ -3507,8 +3513,7 @@ void BackendTests::qmlCompactDragRestoresFootage() {
     QQuickItem *bar = harness.editBar();
     backend.timeline.split(4.0);
     backend.timeline.setClip(1, 7.0, 20.0);
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(bar->property("compact").toBool());
     const double scale = bar->property("pxPerSec").toDouble();
     const QPoint p = bar->mapToScene(QPointF(4 * scale + 6, bar->height() / 2)).toPoint();
     QTest::mouseMove(window, p);
@@ -3533,8 +3538,7 @@ void BackendTests::qmlCompactSplitLineDoesNotBump() {
     QVERIFY2(window, qPrintable(mainQmlPath()));
     QQuickItem *bar = harness.editBar();
     backend.timeline.split(10.0);
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(bar->property("compact").toBool());
     const auto positions = bar->property("positions").toList();
     auto point = [bar](double dx) { return bar->mapToScene(QPointF(bar->width() / 2 + dx, bar->height() / 2)).toPoint(); };
     for (int dx : {-6, 6}) {
@@ -3558,8 +3562,7 @@ void BackendTests::qmlCompactEdgeHandleMakesRoom() {
     QVERIFY2(window, qPrintable(mainQmlPath()));
     QQuickItem *bar = harness.editBar();
     backend.timeline.setClip(0, 25.0, 35.0);
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(bar->property("compact").toBool());
     auto pixels = [bar](double t) {
         return (t - bar->property("windowStart").toDouble()) * bar->property("pxPerSec").toDouble();
     };
@@ -3624,8 +3627,7 @@ void BackendTests::qmlCompactShortClipsShareBoundary() {
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
     QQuickItem *bar = harness.editBar();
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(bar->property("compact").toBool());
     // On each side of the shared boundary, a pixel belongs to its own clip
     // even when both frames render at the minimum four-pixel width.
     const double length = 3.5 * 72.0 / bar->width();
@@ -3663,8 +3665,7 @@ void BackendTests::qmlCompactZoomedKeepsScale() {
     QQuickItem *bar = harness.editBar();
     backend.timeline.restore({3600.0}, {{0, 1700.0, 1702.0}, {0, 1800.0, 1805.0}});
     bar->setProperty("playheadSec", 2.1);
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(bar->property("compact").toBool());
     QTest::keyClick(window, Qt::Key_Z);
     QTRY_VERIFY(bar->property("zoomed").toBool());
     const double scale = bar->property("pxPerSec").toDouble();
@@ -3712,6 +3713,7 @@ void BackendTests::qmlFilmstripHoldsStillUnderADrag() {
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
     QQuickItem *editBar = harness.editBar();
     QVERIFY(editBar);
     backend.timeline.setClip(0, 0.0, 12.0);
@@ -3752,6 +3754,7 @@ void BackendTests::qmlZoomingOutRestoresTheFilmstrip() {
     QmlHarness harness(backend, {}, video);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
     QQuickItem *editBar = harness.editBar();
     backend.timeline.split(5.0);
     backend.timeline.split(15.0);
@@ -3796,6 +3799,7 @@ void BackendTests::qmlSplitPiecesTrimApart() {
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
     QQuickItem *editBar = harness.editBar();
     QVERIFY(editBar);
     backend.timeline.split(10.0);
@@ -3849,6 +3853,7 @@ void BackendTests::qmlMovingAPieceKeepsTheCut() {
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
     QQuickItem *editBar = harness.editBar();
     QVERIFY(editBar);
     backend.timeline.split(10.0);
@@ -3991,6 +3996,7 @@ void BackendTests::qmlPressingHandleScrubsItsFrame() {
     QmlHarness harness(backend);
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
+    window->setProperty("compactTimeline", false);
     QQuickItem *editBar = harness.editBar();
     QVERIFY(editBar);
 
@@ -5740,8 +5746,7 @@ void BackendTests::qmlCompactSharesFirstThumbnailGrid() {
     window->setGeometry(QRect(0, 0, 1000, 720));
     QQuickItem *bar = harness.editBar();
     QTRY_COMPARE(window->width(), 1000);
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(bar->property("compact").toBool());
     bar->setProperty("zoomRange", QVariantMap{{"start", 0.0}, {"end", 25.0}});
     bar->setProperty("zoomed", true);
     const double step = bar->property("frameStep").toDouble();
@@ -5783,8 +5788,7 @@ void BackendTests::qmlCompactPressKeepsFramesAndClampsReveal() {
     backend.timeline.split(10.0);
     backend.timeline.setClip(0, 2.33, 10.0 - 1e-12);
     QVERIFY(backend.timeline.canJoin(0));
-    QTest::keyClick(window, Qt::Key_C);
-    QTRY_VERIFY(bar->property("compact").toBool());
+    QVERIFY(bar->property("compact").toBool());
     auto point = [bar](double track) {
         const double x = (track - bar->property("windowStart").toDouble()) * bar->property("pxPerSec").toDouble() - 6;
         return bar->mapToScene(QPointF(x, bar->height() / 2)).toPoint();
