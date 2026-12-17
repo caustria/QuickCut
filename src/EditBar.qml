@@ -280,22 +280,26 @@ Item {
     }
     readonly property var cuts: {
         var result = []
-        if (compact && trimming && area.staged && !area.staged.run) {
-            const was = area.frozen[area.clipIndex], at = positions[area.clipIndex]
-            if (area.leftEdge && at.start - was.start > 1e-9)
-                result.push({ start: was.start, end: at.start })
-            if (!area.leftEdge && was.end - at.end > 1e-9)
-                result.push({ start: at.end, end: was.end })
+        if (compact) {
+            // View toggles update the bindings in stages. Do not read the
+            // footage runs here: they can still belong to the old view.
+            if (!trimming || !area.staged) return result
+            const at = positions[area.clipIndex], was = area.frozen[area.clipIndex]
+            if (!at || !was) return result
+            const run = area.staged.run
+            if (run) {
+                if (at.start - run.from > 1e-9) result.push({ start: run.from, end: at.start })
+                if (run.end - at.end > 1e-9) result.push({ start: at.end, end: run.end })
+            } else {
+                if (area.leftEdge && at.start - was.start > 1e-9)
+                    result.push({ start: was.start, end: at.start })
+                if (!area.leftEdge && was.end - at.end > 1e-9)
+                    result.push({ start: at.end, end: was.end })
+            }
             return result
         }
         for (var r = 0; r < runs.length; ++r) {
             var from = runs[r].from
-            if (compact) {
-                const at = positions[area.clipIndex]
-                if (at.start - from > 1e-9) result.push({ start: from, end: at.start })
-                if (runs[r].end - at.end > 1e-9) result.push({ start: at.end, end: runs[r].end })
-                continue
-            }
             for (var i = 0; i < runs[r].clips.length; ++i) {
                 var at = runs[r].clips[i]
                 if (at.start > from) result.push({ start: from, end: at.start })
