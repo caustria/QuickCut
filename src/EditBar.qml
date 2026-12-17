@@ -46,7 +46,7 @@ Item {
             map[i] = true;
         return map;
     }
-    property color accent: "#FFD60A"
+    property color accent: "#C4BAF7"
     property color accentForeground: "black"
     property bool zoomed: false
     // Frozen at zoom time, so the view doesn't shift under an edit.

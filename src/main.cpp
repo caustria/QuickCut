@@ -48,7 +48,7 @@ int main(int argc, char *argv[]) {
     // Associates the window with quickcut.desktop so the compositor (Wayland app_id
     // = this name) and taskbars pick up our installed icon.
     app.setDesktopFileName("quickcut");
-    app.setWindowIcon(QIcon::fromTheme("quickcut"));
+    app.setWindowIcon(QIcon::fromTheme("quickcut", QIcon(":/quickcut.png")));
 
     // Modern, themeable controls (the same family Quickshell builds on).
     QQuickStyle::setStyle("Material");

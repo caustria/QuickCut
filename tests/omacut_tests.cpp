@@ -485,6 +485,7 @@ private slots:
     void thumbnailPastTheLastFrameShowsTheLastOne();
     void themeAccentReadsOmarchyColors();
     void themeAccentForegroundKeepsContrast();
+    void themeReadsTheWindowsDarkAccent();
     void themeFollowsOmarchyInstalledLater();
     void themeFollowsASymlinkSwitch();
     void themeFollowsHyprlandRounding();
@@ -4396,7 +4397,7 @@ void BackendTests::thumbnailPastTheLastFrameShowsTheLastOne() {
 }
 
 void BackendTests::themeAccentReadsOmarchyColors() {
-    const QString fallback = QStringLiteral("#FFD60A");
+    const QString fallback = QStringLiteral("#C4BAF7");
     const QString colorsPath = m_dir.filePath(QStringLiteral("colors.toml"));
 
     // No file at all — the non-omarchy case — keeps the fallback.
@@ -4452,7 +4453,7 @@ void BackendTests::themeAccentForegroundKeepsContrast() {
     const QString colors = dir.filePath(QStringLiteral("theme/colors.toml"));
 
     Theme fallback(dir.path());
-    QCOMPARE(fallback.accent(), QStringLiteral("#FFD60A"));
+    QCOMPARE(fallback.accent(), QStringLiteral("#C4BAF7"));
     QCOMPARE(fallback.accentForeground(), QStringLiteral("black"));
 
     QVERIFY(writeFile(colors, "accent = \"#222266\"\n"));
@@ -4470,13 +4471,27 @@ void BackendTests::themeAccentForegroundKeepsContrast() {
     QCOMPARE(Theme(dir.path()).accentForeground(), QStringLiteral("black"));
 }
 
+void BackendTests::themeReadsTheWindowsDarkAccent() {
+    // Windows' default blue palette, as Personalization > Colors writes it:
+    // Light3, Light2, Light1, accent, Dark1, Dark2, Dark3, unused.
+    const QByteArray blue = QByteArray::fromHex("99EBFF004CC2FF000091F8000078D4000067C000003E9200001A680088179800");
+    QCOMPARE(Theme::accentFromWindowsPalette(blue), QStringLiteral("#4cc2ff"));
+
+    // A palette too short to hold Light2 leaves the caller on its fallback.
+    QVERIFY(Theme::accentFromWindowsPalette(QByteArray()).isEmpty());
+    QVERIFY(Theme::accentFromWindowsPalette(blue.left(7)).isEmpty());
+
+    // Without a palette or an Omarchy theme, the accent is a light purple.
+    QCOMPARE(Theme::defaultAccent(), QStringLiteral("#C4BAF7"));
+}
+
 void BackendTests::themeFollowsOmarchyInstalledLater() {
     // The app starts before Omarchy's state directory exists, and picks up
     // the accent once a theme lands there, without a restart.
     QTemporaryDir dir;
     const QString current = dir.filePath(QStringLiteral("state/omarchy/current"));
     Theme theme(current);
-    QCOMPARE(theme.accent(), QStringLiteral("#FFD60A"));
+    QCOMPARE(theme.accent(), QStringLiteral("#C4BAF7"));
 
     QVERIFY(QDir().mkpath(current + QStringLiteral("/theme")));
     QVERIFY(writeFile(current + QStringLiteral("/theme/colors.toml"), "accent = \"#112233\"\n"));
@@ -4489,7 +4504,7 @@ void BackendTests::themeFollowsOmarchyInstalledLater() {
 
     // So does replacing the whole current directory, as a symlink swap does.
     QVERIFY(QDir(current).removeRecursively());
-    QTRY_COMPARE(theme.accent(), QStringLiteral("#FFD60A"));
+    QTRY_COMPARE(theme.accent(), QStringLiteral("#C4BAF7"));
     QVERIFY(QDir().mkpath(current + QStringLiteral("/theme")));
     QVERIFY(writeFile(current + QStringLiteral("/theme/colors.toml"), "accent = \"#778899\"\n"));
     QTRY_COMPARE(theme.accent(), QStringLiteral("#778899"));

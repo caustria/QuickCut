@@ -2,7 +2,11 @@
 
 QuickCut is a maintained fork of [OmaCut](https://github.com/omacom/omacut), a lightweight video editor for Linux, Omarchy, and Windows. It adds editable project saves and improves timeline responsiveness and export memory use on lower-spec hardware.
 
-A dead-simple video editor. Open a video, trim either end, split it into clips and cut pieces out, add more videos and put the clips in any order, preview the result, and export. On Omarchy, the interface follows your theme's accent color.
+A dead-simple video editor. Open a video, trim either end, split it into clips and cut pieces out, add more videos and put the clips in any order, preview the result, and export. The interface follows your accent color: your theme's on Omarchy, the system one on Windows, and a light purple elsewhere.
+
+### Download
+
+Get the [latest QuickCut release](https://github.com/caustria/QuickCut/releases/latest) for Windows x64 or Arch Linux / Omarchy x86_64.
 
 Built using **Qt Quick (QML)** UI with the Material style — the same Qt stack Quickshell builds on — and **ffmpeg** for the cut. The C++ side compiles to a single executable; the QML is embedded in it via Qt resources.
 

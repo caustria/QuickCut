@@ -1,22 +1,75 @@
 #include "theme.h"
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <QTextStream>
 #include <cmath>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <winreg.h>
+#endif
+
 namespace {
-const QString kDefaultAccent = QStringLiteral("#FFD60A");
+const QString kDefaultAccent = QStringLiteral("#C4BAF7");
+
+// The accent Windows itself puts on a dark background, from the palette the
+// Personalization > Colors setting writes, or the default without one.
+QString windowsAccent() {
+#ifdef Q_OS_WIN
+    BYTE data[64];
+    DWORD size = sizeof data;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+                     L"AccentPalette", RRF_RT_REG_BINARY, nullptr, data, &size) == ERROR_SUCCESS) {
+        const QString accent =
+            Theme::accentFromWindowsPalette(QByteArray(reinterpret_cast<const char *>(data), int(size)));
+        if (!accent.isEmpty())
+            return accent;
+    }
+#endif
+    return kDefaultAccent;
+}
+}
+
+QString Theme::defaultAccent() { return kDefaultAccent; }
+
+// AccentPalette holds eight RGBA colors, lightest first: Light3, Light2,
+// Light1, the accent, Dark1, Dark2, Dark3 and one unused. Windows draws
+// accent fills with Light2 in dark mode, and QuickCut is always dark.
+QString Theme::accentFromWindowsPalette(const QByteArray &palette) {
+    if (palette.size() < 8)
+        return {};
+    const auto byte = [&palette](int i) { return int(static_cast<unsigned char>(palette.at(i))); };
+    return QColor(byte(4), byte(5), byte(6)).name();
 }
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
     : QObject(parent),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
+#ifdef Q_OS_WIN
+    // Omarchy doesn't exist on Windows, and watching its missing path would
+    // mean watching the whole home directory, so follow the system instead.
+    // Qt refreshes the application palette when the accent changes; coming
+    // back to the window catches any change it misses.
+    m_system = directory.isEmpty();
+    if (m_system) {
+        if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+            app->installEventFilter(this);
+            connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+                if (state == Qt::ApplicationActive)
+                    reload();
+            });
+        }
+    }
+#endif
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -56,6 +109,12 @@ Theme::~Theme() {
         m_roundingProcess.kill();
         m_roundingProcess.waitForFinished(1000);
     }
+}
+
+bool Theme::eventFilter(QObject *watched, QEvent *event) {
+    if (m_system && event->type() == QEvent::ApplicationPaletteChange && watched == QCoreApplication::instance())
+        reload();
+    return QObject::eventFilter(watched, event);
 }
 
 void Theme::refreshRounding() {
@@ -113,6 +172,15 @@ QString Theme::accentForeground() const {
 
 void Theme::reload() {
     refreshRounding();
+    if (m_system) {
+        const auto accent = windowsAccent();
+        if (accent != m_accent) {
+            m_accent = accent;
+            emit changed();
+        }
+        return;
+    }
+
     const auto paths = m_watcher.files() + m_watcher.directories();
     if (!paths.isEmpty())
         m_watcher.removePaths(paths);
