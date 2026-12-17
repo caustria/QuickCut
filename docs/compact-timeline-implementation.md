@@ -9,7 +9,8 @@ resets zoom, without writing a preference or editing the project.
 - A drag uses normal one-to-one motion where the pointer has enough room. If
   the full reveal would be out of reach, motion outward from the initial grab
   is scaled so the bar edge reaches the clip's full restore limit. Motion
-  inward from the grab still uses the normal scale.
+  inward from the grab still uses the normal scale. Zoomed drags stay
+  one-to-one in both directions for fine adjustment.
 - While holding a staged handle, **Home** on the left or **End** on the right
   restores all reachable footage on that side. Continued dragging adjusts from
   that restored edge.

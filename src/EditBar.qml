@@ -119,14 +119,18 @@ Item {
         }
         const origin = frozen[index].origin
         const from = left ? Math.min(limit, clip.in) : clip.in
+        const available = Math.max(0.001, left ? pointerX - 1 : width - 1 - pointerX)
+        const gain = Math.max(1, reveal * scale / available)
         return {
             frozen: frozen,
             start: reveal > 0 ? stagedEdge - anchorX / scale : windowStart,
             len: reveal > 0 ? width / scale : windowLen,
             anchorX: anchorX,
             pressedSourceEdge: left ? clip.in : clip.out,
-            outwardGain: reveal > 0 ? Math.max(1, reveal * scale
-                / Math.max(0.001, left ? pointerX - 1 : width - 1 - pointerX)) : 1,
+            // Zoom is for fine trims. Keep it 1:1 even when its reveal is
+            // offscreen; Home/End reaches the rest if needed.
+            outwardGain: zoomed ? 1 : gain,
+            restoreFallback: gain > 1,
             limit: limit,
             run: reveal > 0 ? { source: clip.source, origin: origin,
                 from: origin + from, minTime: from,
@@ -151,7 +155,7 @@ Item {
     readonly property bool trimming: area.mode === EditBar.Trim
     readonly property bool canRestoreStagedEdge: trimming && !!area.staged && !!area.staged.run
     readonly property bool restoringLeftEdge: area.leftEdge
-    readonly property bool showRestoreHint: canRestoreStagedEdge && area.trimOutwardGain > 1
+    readonly property bool showRestoreHint: canRestoreStagedEdge && area.trimRestoreFallback
     function restoreStagedEdge() {
         if (!canRestoreStagedEdge) return
         area.trimToSourceTime(area.staged.limit)
@@ -161,6 +165,7 @@ Item {
         area.trimAnchorPointerX = area.mouseX
         area.trimAnchorX = xForTime(area.frozen[area.clipIndex].origin + area.activeTime)
         area.trimOutwardGain = 1
+        area.trimRestoreFallback = false
     }
 
     readonly property real handleW: 14
@@ -202,11 +207,13 @@ Item {
 
     function filmOf(source, origin, from, to, inRangeFirst = false) {
         var view = viewport
-        const firstInRange = from
-        const firstGrid = Math.ceil(from / view.step) * view.step
-        // Reuse the next grid sample in the first slot, provided that
-        // sample is still kept. Very short clips need their exact in-point.
-        const minTime = inRangeFirst ? (firstGrid < to ? firstGrid : firstInRange) : -Infinity
+        let minTime = -Infinity
+        if (inRangeFirst) {
+            const firstGrid = Math.ceil(from / view.step) * view.step
+            // Reuse the next grid sample in the first slot, provided that
+            // sample is still kept. Very short clips need their exact in-point.
+            minTime = firstGrid < to ? firstGrid : from
+        }
         from = Math.max(from, view.start - origin)
         to = Math.min(to, view.end - origin)
         if (to <= from) return noFilm
@@ -584,6 +591,7 @@ Item {
         property real trimAnchorPointerX: 0
         property real trimAnchorX: 0
         property real trimOutwardGain: 1
+        property bool trimRestoreFallback: false
         property real dragStartPlayhead: 0
         property real pressX: 0
         property real grabOffset: 0
@@ -734,6 +742,7 @@ Item {
                 trimAnchorPointerX = mouse.x
                 trimAnchorX = staged ? staged.anchorX : mouse.x
                 trimOutwardGain = staged ? staged.outwardGain : 1
+                trimRestoreFallback = !!staged && staged.restoreFallback
                 frozen = staged ? staged.frozen : root.layout
                 dragStartPlayhead = root.trackTimeOn(root.playheadSec, frozen)
                 activeTime = leftEdge ? root.clips[clipIndex].in : root.clips[clipIndex].out
