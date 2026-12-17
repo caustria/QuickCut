@@ -91,6 +91,8 @@
   "Video has a zero or invalid duration.": "Video has a zero or invalid duration.",
   "Your edit hasn't been exported. Quit anyway?": "Your edit hasn't been exported. Quit anyway?",
   "Zoom to the clip": "Zoom to the clip",
+  "compact": "compact",
+  "Compact timeline": "Compact timeline",
   "zoomed": "zoomed",
   "A project clip extends past the end of %1.": "A project clip extends past the end of %1.",
   "Choose a local .omacut file that is not a source video.": "Choose a local .omacut file that is not a source video.",
