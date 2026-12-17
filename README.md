@@ -10,6 +10,16 @@ Get the [latest QuickCut release](https://github.com/caustria/QuickCut/releases/
 
 Built using **Qt Quick (QML)** UI with the Material style — the same Qt stack Quickshell builds on — and **ffmpeg** for the cut. The C++ side compiles to a single executable; the QML is embedded in it via Qt resources.
 
+## Screenshots
+
+### Arch Linux
+
+![QuickCut on Arch Linux showing the Compact timeline with ten clips](docs/screenshots/quickcut-arch-linux.png)
+
+### Windows
+
+![QuickCut on Windows showing the same edit in the Compact timeline](docs/screenshots/quickcut-windows.png)
+
 ## Let an agent rough-cut it for you
 
 > [!TIP]
