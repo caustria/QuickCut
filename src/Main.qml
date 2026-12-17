@@ -24,6 +24,7 @@ ApplicationWindow {
     property var audioOutput: null
     property string noticeText: ""
     property bool helpVisible: false
+    property bool compactTimeline: false
     property bool quitConfirmVisible: false
     property bool openConfirmVisible: false
     property bool exportQualityVisible: false
@@ -512,11 +513,30 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "C"
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: win.editing
+        onActivated: {
+            editBar.zoomed = false;
+            win.compactTimeline = !win.compactTimeline;
+        }
+    }
+
+    Shortcut {
         sequence: "Z"
         context: Qt.ApplicationShortcut
         autoRepeat: false
         enabled: win.editing
         onActivated: editBar.toggleZoom()
+    }
+
+    Shortcut {
+        sequence: editBar.restoringLeftEdge ? "Home" : "End"
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: editBar.enabled && editBar.canRestoreStagedEdge
+        onActivated: editBar.restoreStagedEdge()
     }
 
     Shortcut {
@@ -1070,6 +1090,7 @@ ApplicationWindow {
             EditBar {
                 id: editBar
                 objectName: "editBar"
+                compact: win.compactTimeline
                 Layout.fillWidth: true
                 // Frozen while a probe is in flight: it is about to replace
                 // or extend the timeline the bar is showing.
@@ -1134,6 +1155,7 @@ ApplicationWindow {
                 visible: win.statusText === "" && timeline.duration > 0 && !editBar.trimming
                 textFormat: Text.StyledText
                 text: Format.fmt(editBar.playheadSec) + " (" + Format.fmt(win.timeline.duration) + ")"
+                    + (editBar.compact ? " · <font color=\"" + win.accent + "\">" + qsTr("compact") + "</font>" : "")
                     + (editBar.zoomed ? " · <font color=\"" + win.accent + "\">" + qsTr("zoomed") + "</font>" : "")
                 color: "#d6d6da"
                 font.pixelSize: 13
@@ -1265,6 +1287,7 @@ ApplicationWindow {
                             { keys: "Ctrl Shift Space", action: qsTr("Clip end to playhead") },
                             { keys: "Ctrl Z", action: qsTr("Undo (Ctrl Shift Z redo)") },
                             { keys: "Z", action: qsTr("Zoom to the clip") },
+                            { keys: "C", action: qsTr("Compact timeline") },
                             { keys: "F", action: qsTr("Save the playhead frame as a PNG") },
                             { keys: "Ctrl O", action: qsTr("Open a video") },
                             { keys: "Ctrl Shift O", action: qsTr("Add a video after this clip") },

@@ -49,6 +49,8 @@ Item {
     property color accent: "#C4BAF7"
     property color accentForeground: "black"
     property bool zoomed: false
+    property bool compact: false
+    onCompactChanged: if (area) Qt.callLater(area.refreshHover)
     // Frozen at zoom time, so the view doesn't shift under an edit.
     property var zoomRange: ({ start: 0, end: 0 })
     readonly property real viewStartSec: zoomRange.start
@@ -64,9 +66,15 @@ Item {
     // Track seconds, used for x below, are seconds along this layout, not
     // the sequence; origin is where a clip's video starts on it.
     function layoutOf(list) {
-        var result = [], origin = 0
+        var result = [], origin = 0, end = 0
         for (var i = 0; i < list.length; ++i) {
             var clip = list[i], before = list[i - 1]
+            if (compact) {
+                const start = end
+                end += clip.out - clip.in
+                result.push({ start: start, end: end, origin: start - clip.in, source: clip.source })
+                continue
+            }
             // Within a millisecond, as playback and export carry on.
             if (before && !(before.source === clip.source && clip.in > before.out - 0.001))
                 origin = videoEnd(result[i - 1])
@@ -82,6 +90,44 @@ Item {
     // so this holds unless the trim changes which clips carry on from the one
     // before; adding, removing or moving clips refits it.
     readonly property real footageEnd: layout.length ? videoEnd(layout[layout.length - 1]) : 0
+    readonly property real trackEnd: compact ? durationSec : footageEnd
+
+    // Open a gap on the grabbed side, limited to what moveEdge can restore.
+    function stageTrim(index, left, pointerX) {
+        const clip = clips[index], neighbor = clips[index + (left ? -1 : 1)]
+        const adjacent = neighbor && neighbor.source === clip.source
+            && (left ? clip.in > neighbor.out - 0.001 : neighbor.in > clip.out - 0.001)
+        const limit = adjacent ? (left ? neighbor.out : neighbor.in)
+            : (left ? 0 : timeline.sourceDurations[clip.source])
+        const reveal = Math.max(0, left ? clip.in - limit : limit - clip.out)
+        const edge = left ? layout[index].start : layout[index].end
+        const stagedEdge = edge + (left ? reveal : 0)
+        const firstShift = index + (left ? 0 : 1)
+        const frozen = reveal > 0 ? layout.map((at, i) => i < firstShift ? at
+            : { start: at.start + reveal, end: at.end + reveal,
+                origin: at.origin + reveal, source: at.source }) : layout
+        const edgeX = xForTime(edge)
+        let anchorX = edgeX, scale = pxPerSec
+        if (reveal > 0 && !zoomed) {
+            const space = left ? edgeX : width - edgeX
+            const revealPx = Math.min(reveal * scale, Math.max(space, 0.4 * width))
+            scale = revealPx / reveal
+            anchorX = left ? Math.max(edgeX, revealPx) : Math.min(edgeX, width - revealPx)
+        }
+        const origin = frozen[index].origin
+        const from = left ? Math.min(limit, clip.in) : clip.in
+        return {
+            frozen: frozen,
+            start: reveal > 0 ? stagedEdge - anchorX / scale : windowStart,
+            len: reveal > 0 ? width / scale : windowLen,
+            offset: anchorX - pointerX,
+            limit: limit,
+            run: reveal > 0 ? { source: clip.source, origin: origin,
+                from: origin + from, minTime: from,
+                end: origin + (left ? clip.out : Math.max(limit, clip.out)) } : null
+        }
+    }
+
     // An edit that leaves no clip in the zoomed view would leave the bar
     // without one, so it zooms back out. Mid-trim the layout changes live;
     // that waits for the drop.
@@ -97,6 +143,16 @@ Item {
     // Something is being dragged, so playback must not move the playhead.
     readonly property bool interacting: area.mode !== EditBar.Idle
     readonly property bool trimming: area.mode === EditBar.Trim
+    readonly property bool canRestoreStagedEdge: trimming && !!area.staged && !!area.staged.run
+    readonly property bool restoringLeftEdge: area.leftEdge
+    function restoreStagedEdge() {
+        if (!canRestoreStagedEdge) return
+        area.trimToSourceTime(area.staged.limit)
+        // Re-anchor the gesture to the restored edge. A vertical pointer
+        // slip must not undo the keyboard action or jump on the next move.
+        area.trimPointerX = area.mouseX
+        area.trimOffset = xForTime(area.frozen[area.clipIndex].origin + area.activeTime) - area.mouseX
+    }
 
     readonly property real handleW: 14
     // The clip frames' border; the filmstrip sits exactly inside it.
@@ -111,11 +167,12 @@ Item {
     // Bounds and sampling change together. Otherwise a zoom's finer step
     // can briefly rasterize the old, much wider viewport.
     readonly property var viewport: {
-        var start = zoomed ? zoomRange.start : 0
+        const staged = trimming && compact ? area.staged : null
+        var start = staged ? staged.start : zoomed ? zoomRange.start : 0
         // A drag holds the length it started with, so the handle stays under the pointer.
-        var end = zoomed ? zoomRange.end : trimming
-                ? videoEnd(area.frozen[area.frozen.length - 1]) : footageEnd
-        var len = Math.max(end - start, 0.001), px = width / len
+        var end = staged ? staged.start + staged.len : zoomed ? zoomRange.end : trimming
+                ? videoEnd(area.frozen[area.frozen.length - 1]) : trackEnd
+        var len = staged ? staged.len : Math.max(end - start, 0.001), px = width / len
         var wanted = (height - 2 * frameW) * 16 / 9 / Math.max(px, 0.001)
         var steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800]
         var step = 3600
@@ -153,7 +210,8 @@ Item {
     // moves; moving a clip opens a space where it will land.
     readonly property var positions: {
         if (area.mode === EditBar.Trim)
-            return area.frozen.map((was, i) => ({ start: was.origin + clips[i].in, end: was.origin + clips[i].out, origin: was.origin, source: was.source }))
+            return area.frozen.map((was, i) => compact && i !== area.clipIndex ? was
+                : { start: was.origin + clips[i].in, end: was.origin + clips[i].out, origin: was.origin, source: was.source })
         var result = []
         if (area.mode === EditBar.Move) {
             // Laid out as if dropped, the moving clip itself under the pointer.
@@ -166,14 +224,14 @@ Item {
                 result.push(landed[k++])
             }
             var length = moving.out - moving.in
-            var at = Math.max(0, Math.min(root.timeForX(area.mouseX) - area.grabOffset, footageEnd - length))
+            var at = Math.max(0, Math.min(root.timeForX(area.mouseX) - area.grabOffset, trackEnd - length))
             result[area.clipIndex] = { start: at, end: at + length, origin: at - moving.in, source: moving.source }
             return result
         }
         return layout
     }
 
-    // Each stretch of track showing one video whole, as {source, origin,
+    // Each stretch of track showing source footage, as {source, origin, from,
     // end}, and the footage cut from it, dimmed, as {start, end}: all but its
     // clips. Each video's filmstrip is laid out once, under its clips and
     // cuts, so what a drag uncovers is already there and nothing reloads.
@@ -182,11 +240,12 @@ Item {
     // moving clip carries its own filmstrip, and the cuts are hidden.
     readonly property var runs: {
         var result = []
+        if (compact) return canRestoreStagedEdge ? [area.staged.run] : result
         if (area.mode === EditBar.Move) return result
         for (var i = 0; i < positions.length; ++i) {
             var at = positions[i], run = result[result.length - 1]
             if (!run || run.source !== at.source || run.origin !== at.origin)
-                result.push(run = { source: at.source, origin: at.origin, clips: [] })
+                result.push(run = { source: at.source, origin: at.origin, from: at.origin, clips: [] })
             run.clips.push(at)
             run.end = videoEnd(at)
         }
@@ -194,8 +253,22 @@ Item {
     }
     readonly property var cuts: {
         var result = []
+        if (compact && trimming && area.staged && !area.staged.run) {
+            const was = area.frozen[area.clipIndex], at = positions[area.clipIndex]
+            if (area.leftEdge && at.start - was.start > 1e-9)
+                result.push({ start: was.start, end: at.start })
+            if (!area.leftEdge && was.end - at.end > 1e-9)
+                result.push({ start: at.end, end: was.end })
+            return result
+        }
         for (var r = 0; r < runs.length; ++r) {
-            var from = runs[r].origin
+            var from = runs[r].from
+            if (compact) {
+                const at = positions[area.clipIndex]
+                if (at.start - from > 1e-9) result.push({ start: from, end: at.start })
+                if (runs[r].end - at.end > 1e-9) result.push({ start: at.end, end: runs[r].end })
+                continue
+            }
             for (var i = 0; i < runs[r].clips.length; ++i) {
                 var at = runs[r].clips[i]
                 if (at.start > from) result.push({ start: from, end: at.start })
@@ -218,10 +291,14 @@ Item {
     // Track seconds where sequence time t is shown, and back. Off any clip,
     // a track time goes to the start of the next clip, or the end of the edit.
     function trackTime(t) {
-        var i = t === playheadSec ? currentClip : timeline.clipAt(t), clip = clips[i], at = layout[i]
+        return compact ? t : trackTimeOn(t, layout)
+    }
+    function trackTimeOn(t, places) {
+        var i = t === playheadSec ? currentClip : timeline.clipAt(t), clip = clips[i], at = places[i]
         return clip && at ? at.start + Math.max(0, Math.min(t - clip.start, clip.end - clip.start)) : 0
     }
     function sequenceTime(track) {
+        if (compact) return track
         for (var i = 0; i < clips.length; ++i) {
             if (track < layout[i].start) return clips[i].start
             if (track <= layout[i].end) return clips[i].start + track - layout[i].start
@@ -239,7 +316,7 @@ Item {
         if (durationSec <= 0) return
         var at = layout[timeline.clipAt(playheadSec)]
         var slack = (at.end - at.start) / 8
-        var newStart = Math.max(0, at.start - slack), newEnd = Math.min(footageEnd, at.end + slack)
+        var newStart = Math.max(0, at.start - slack), newEnd = Math.min(trackEnd, at.end + slack)
         if (zoomed && newStart === viewStartSec && newEnd === viewEndSec) zoomed = false
         else { zoomRange = { start: newStart, end: newEnd }; zoomed = true }
     }
@@ -265,6 +342,7 @@ Item {
         id: filmItem
         property var film: root.noFilm
         property real offsetX: 0
+        property real minTime: -Infinity
         // An int property only signals a real change. Fed straight from the
         // expression, the Repeater would take every re-evaluation, as a drag
         // causes, for a new model and rebuild every frame.
@@ -283,7 +361,7 @@ Item {
                 source: {
                     var state = filmItem.film
                     return state.video && index < state.count
-                        ? "image://thumbs/" + state.video.thumbKey + "/" + Math.round((state.first + index) * state.step * 1000)
+                        ? "image://thumbs/" + state.video.thumbKey + "/" + Math.round(Math.max(time, filmItem.minTime) * 1000)
                         : ""
                 }
             }
@@ -303,11 +381,16 @@ Item {
                 objectName: "run"
                 required property int index
                 // Briefly past the end while the count changes.
-                readonly property var run: root.runs[index] || { source: 0, origin: 0, end: 0 }
-                x: Math.round(root.xForTime(run.origin)); width: Math.round(root.xForTime(run.end)) - x
+                readonly property var run: root.runs[index] || { source: 0, origin: 0, from: 0, end: 0 }
+                x: Math.round(root.xForTime(run.from)); width: Math.round(root.xForTime(run.end)) - x
                 y: root.frameW; height: root.height - 2 * root.frameW
                 clip: true
-                Film { anchors.fill: parent; film: root.filmOf(runItem.run.source, runItem.run.origin, 0, runItem.run.end - runItem.run.origin); offsetX: runItem.x }
+                Film {
+                    anchors.fill: parent
+                    film: root.filmOf(runItem.run.source, runItem.run.origin, runItem.run.from - runItem.run.origin, runItem.run.end - runItem.run.origin)
+                    minTime: runItem.run.minTime ?? -Infinity
+                    offsetX: runItem.x
+                }
             }
         }
         Repeater {
@@ -318,6 +401,9 @@ Item {
                 readonly property var cut: root.cuts[index] || { start: 0, end: 0 }
                 x: Math.round(root.xForTime(cut.start)); width: Math.round(root.xForTime(cut.end)) - x
                 y: root.frameW; height: root.height - 2 * root.frameW
+                // In a zero-reveal trim the unchanged clip Film is above
+                // the track, so mask the trimmed part above it.
+                z: root.compact && root.trimming && !root.canRestoreStagedEdge ? 2 : 0
                 color: root.trackColor; opacity: 0.7
             }
         }
@@ -345,12 +431,26 @@ Item {
                 height: root.height
                 z: moving || (area.mode === EditBar.Trim && area.clipIndex === index) ? 1 : 0
                 opacity: moving ? 0.85 : 1
-                // While clips move, each carries its own footage.
+                // With no footage to reveal, keep the original strip through
+                // the press and trim: no source change, even at a split.
+                readonly property bool zeroReveal: root.compact && root.trimming
+                    && area.clipIndex === index && !!area.staged && !area.staged.run
+                readonly property var filmAt: zeroReveal ? area.frozen[index] : at
                 Film {
-                    anchors.fill: parent; anchors.margins: root.frameW
+                    readonly property real startPx: Math.round(root.xForTime(clipItem.filmAt.start))
+                    readonly property real endPx: Math.round(root.xForTime(clipItem.filmAt.end))
+                    x: startPx + root.frameW - clipItem.x
+                    y: root.frameW
+                    width: Math.max(0, Math.max(4, endPx - startPx) - 2 * root.frameW)
+                    height: root.height - 2 * root.frameW
                     clip: true
-                    film: area.mode === EditBar.Move ? root.filmOf(clipItem.at.source, clipItem.at.origin, clipItem.at.start - clipItem.at.origin, clipItem.at.end - clipItem.at.origin) : root.noFilm
-                    offsetX: clipItem.x + root.frameW
+                    minTime: root.compact ? clipItem.filmAt.start - clipItem.filmAt.origin : -Infinity
+                    film: (root.compact && !(root.canRestoreStagedEdge && area.clipIndex === clipItem.index))
+                        || area.mode === EditBar.Move
+                        ? root.filmOf(clipItem.filmAt.source, clipItem.filmAt.origin,
+                            clipItem.filmAt.start - clipItem.filmAt.origin, clipItem.filmAt.end - clipItem.filmAt.origin)
+                        : root.noFilm
+                    offsetX: startPx + root.frameW
                 }
                 Rectangle {
                     anchors.fill: parent
@@ -390,7 +490,8 @@ Item {
         // never hides under one.
         Rectangle {
             visible: root.durationSec > 0 && area.mode !== EditBar.Move
-                && root.trackTime(root.playheadSec) >= root.windowStart && root.trackTime(root.playheadSec) <= root.windowEnd
+                && ((root.compact && root.trimming)
+                    || (root.trackTime(root.playheadSec) >= root.windowStart && root.trackTime(root.playheadSec) <= root.windowEnd))
             x: {
                 if (area.mode === EditBar.Trim) {
                     var at = root.positions[area.clipIndex]
@@ -407,6 +508,7 @@ Item {
                 }
                 return Math.max(0, Math.min(root.width - width, px))
             }
+            z: root.compact && root.trimming ? 3 : 0
             y: track.y
             width: 2; height: track.height; color: "white"
         }
@@ -429,7 +531,9 @@ Item {
         y: -height - 8
         Text {
             id: label; anchors.centerIn: parent; color: "white"
-            text: parent.dragging ? Format.fmt(area.activeTime) : parent.hint
+            text: parent.dragging ? Format.fmt(area.activeTime)
+                + (root.canRestoreStagedEdge ? " · " + (area.leftEdge ? qsTr("Home: restore all") : qsTr("End: restore all")) : "")
+                : parent.hint
             font.pixelSize: parent.dragging ? 15 : 12
             font.family: parent.dragging ? "monospace" : Qt.application.font.family
             font.weight: parent.dragging ? Font.DemiBold : Font.Normal
@@ -460,6 +564,10 @@ Item {
         property bool removeHovered: false
         // Snapshots taken when a drag begins.
         property var frozen: []
+        property var staged: null
+        property int pressedSplit: -1
+        property real trimPointerX: 0
+        property real trimOffset: 0
         property real dragStartPlayhead: 0
         property real pressX: 0
         property real grabOffset: 0
@@ -491,9 +599,13 @@ Item {
             for (var i = 0; i < root.clips.length; ++i) {
                 var a = root.xForTime(root.positions[i].start), b = root.xForTime(root.positions[i].end)
                 var w = Math.min(root.handleW, (b - a) / 2) + 2
-                var left = x >= a - 3 && x <= a + w
-                var right = !left && x >= b - w && x <= b + 3
-                if (right && i + 1 < root.clips.length && x > b
+                // Compact clips touch, so a handle should not steal a click
+                // from the other side of the shared edge, even below 4 px.
+                var left = root.compact
+                    ? x >= a && x <= Math.min(a + w, (a + b) / 2)
+                    : x >= a - 3 && x <= a + w
+                var right = !left && x >= b - w && x <= (root.compact ? b : b + 3)
+                if (!root.compact && right && i + 1 < root.clips.length && x > b
                     && root.xForTime(root.positions[i + 1].start) - b < 1) { i += 1; left = true; right = false }
                 if (left || right) {
                     var boundary = left ? i - 1 : i
@@ -515,8 +627,14 @@ Item {
             }
             for (var j = 0; j < frozen.length; ++j)
                 if (j !== clipIndex) { consider(frozen[j].start); consider(frozen[j].end) }
+            if (staged) consider(leftEdge ? frozen[clipIndex].start : frozen[clipIndex].end)
             consider(dragStartPlayhead)
             return best
+        }
+        function trimToSourceTime(t) {
+            root.timeline.moveEdge(clipIndex, leftEdge, t)
+            activeTime = leftEdge ? root.clips[clipIndex].in : root.clips[clipIndex].out
+            root.scrubClip(clipIndex, edgeFrameTime)
         }
         function seek(t) { root.playheadSec = t; root.scrub(t) }
         function hover(x, y) {
@@ -549,10 +667,11 @@ Item {
             if (mode !== EditBar.Trim) return
             // Unclamped, so the outer handles can reach past the timeline's
             // ends to restore footage trimmed off earlier.
-            var free = root.windowStart + mouse.x / Math.max(root.pxPerSec, 0.001)
-            root.timeline.moveEdge(clipIndex, leftEdge, snap(free) - frozen[clipIndex].origin)
-            activeTime = leftEdge ? root.clips[clipIndex].in : root.clips[clipIndex].out
-            root.scrubClip(clipIndex, edgeFrameTime)
+            if (staged && mouse.x === trimPointerX) return
+            trimPointerX = mouse.x
+            var free = root.windowStart + (mouse.x + trimOffset)
+                / (staged ? root.pxPerSec : Math.max(root.pxPerSec, 0.001))
+            trimToSourceTime(snap(free) - frozen[clipIndex].origin)
         }
         onPressed: mouse => {
             if (root.durationSec <= 0) return
@@ -565,14 +684,19 @@ Item {
                 }
                 return
             }
+            hover(mouse.x, mouse.y)
             root.timeline.clearSelection()
             if (removeHovered) { mode = EditBar.Remove; return }
             var hit = hitTest(mouse.x)
             clipIndex = hit.clip
             if (hit.handle) {
-                frozen = root.layout
-                dragStartPlayhead = root.trackTime(root.playheadSec)
                 leftEdge = hit.left
+                pressedSplit = hit.split
+                staged = root.compact ? root.stageTrim(clipIndex, leftEdge, mouse.x) : null
+                trimPointerX = mouse.x
+                trimOffset = staged ? staged.offset : 0
+                frozen = staged ? staged.frozen : root.layout
+                dragStartPlayhead = root.trackTimeOn(root.playheadSec, frozen)
                 activeTime = leftEdge ? root.clips[clipIndex].in : root.clips[clipIndex].out
                 mode = EditBar.Trim
                 root.timeline.beginGesture()
@@ -601,11 +725,11 @@ Item {
             }
             if (mode === EditBar.Move) {
                 var from = clipIndex, target = moveTarget
-                mode = EditBar.Idle; clipIndex = -1
+                mode = EditBar.Idle; clipIndex = -1; staged = null
                 root.timeline.moveClip(from, target)
                 seek(root.timeline.clipStart(target))
             }
-            mode = EditBar.Idle; clipIndex = -1
+            mode = EditBar.Idle; clipIndex = -1; staged = null
             if (scrubbed) root.scrubFinished(true)
             // A drag can end off the bar, and then no exit follows to clear it.
             if (containsMouse) hover(mouseX, mouseY)
@@ -615,24 +739,29 @@ Item {
             hold.stop()
             if (mode !== EditBar.Idle) root.scrubFinished(false)
             if (mode === EditBar.Trim) { root.timeline.endGesture(); root.settleView() }
-            mode = EditBar.Idle; clipIndex = -1
+            mode = EditBar.Idle; clipIndex = -1; staged = null
             if (containsMouse) hover(mouseX, mouseY)
             else unhover()
         }
         onDoubleClicked: mouse => {
             if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) return
             if (overRemoveButton(mouse.x, mouse.y)) return
-            var hit = hitTest(mouse.x)
+            var hit = staged ? { split: pressedSplit, handle: true, clip: clipIndex } : hitTest(mouse.x)
             if (hit.split < 0 && !(hit.clip >= 0 && !hit.handle)) return
             // The second press already started a trim or scrub; cancel it before
             // mutating the clip list so positions and onReleased stay valid.
             hold.stop()
             root.scrubFinished(false)
             if (mode === EditBar.Trim) root.timeline.endGesture()
-            mode = EditBar.Idle; clipIndex = -1
+            mode = EditBar.Idle; clipIndex = -1; staged = null
             if (hit.split >= 0) root.timeline.joinClips(hit.split)
             else root.timeline.split(root.sequenceTime(root.timeForX(mouse.x)))
             hover(mouse.x, mouse.y)
+        }
+        function refreshHover() {
+            if (mode !== EditBar.Idle) return
+            if (containsMouse && root.enabled) hover(mouseX, mouseY)
+            else unhover()
         }
         function unhover() { clipHovered = -1; splitHovered = -1; removeHovered = false; onHandle = false; cursorShape = Qt.ArrowCursor }
         onExited: unhover()
