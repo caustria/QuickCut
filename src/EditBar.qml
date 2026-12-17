@@ -209,6 +209,11 @@ Item {
         var view = viewport
         let minTime = -Infinity
         if (inRangeFirst) {
+            // Compute visibility from the same viewport snapshot as the
+            // sampler, not width bindings that may still be settling.
+            const x = Math.round((origin + from - view.start) * view.px)
+            const endX = Math.round((origin + to - view.start) * view.px)
+            if (endX - x <= 2 * frameW) return noFilm
             const firstGrid = Math.ceil(from / view.step) * view.step
             // Reuse the next grid sample in the first slot, provided that
             // sample is still kept. Very short clips need their exact in-point.
@@ -466,8 +471,8 @@ Item {
                     width: Math.max(0, Math.max(4, endPx - startPx) - 2 * root.frameW)
                     height: root.height - 2 * root.frameW
                     clip: true
-                    film: (!root.compact || width > 0) && ((root.compact && !(root.canRestoreStagedEdge && area.clipIndex === clipItem.index))
-                        || area.mode === EditBar.Move)
+                    film: (root.compact && !(root.canRestoreStagedEdge && area.clipIndex === clipItem.index))
+                        || area.mode === EditBar.Move
                         ? root.filmOf(clipItem.filmAt.source, clipItem.filmAt.origin,
                             clipItem.filmAt.start - clipItem.filmAt.origin, clipItem.filmAt.end - clipItem.filmAt.origin, root.compact)
                         : root.noFilm
