@@ -2,8 +2,9 @@
 
 QuickCut is a maintained fork of [OmaCut](https://github.com/omacom/omacut).
 It keeps the existing MP4 export workflow and adds versioned `.qcut`
-project saves; `.omacut` projects from 0.2.0 still open and save in place. Projects store source references and cuts, not footage or
-undo history. See the README for the Windows build and synced-folder layout.
+project saves; `.omacut` projects from 0.2.0 still open and save in place.
+Projects store source references and cuts, not footage or undo history. See
+the README for the Windows build and synced-folder layout.
 
 ## Regression tests
 

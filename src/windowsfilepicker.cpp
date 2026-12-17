@@ -74,7 +74,7 @@ void WindowsFilePicker::choose(Action action, const QUrl &suggested, int height)
         const auto url = urls.first();
         // Native confirmation covers the selected path, not a different
         // filename that the backend might generate by replacing a suffix.
-        if (project && !projectfile::isProjectPath(url.toLocalFile())) {
+        if (action == Action::SaveProject && !projectfile::isProjectPath(url.toLocalFile())) {
             emit failed(tr("Choose a filename ending in .qcut or .omacut."));
             return;
         }

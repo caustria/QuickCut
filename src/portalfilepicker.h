@@ -4,6 +4,7 @@
 
 #include "filepicker.h"
 
+class QDBusMessage;
 class QDBusPendingCallWatcher;
 
 class PortalFilePicker : public FilePicker {
@@ -20,7 +21,7 @@ public:
     void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int selectedHeight) override;
 
 private slots:
-    void handleResponse(uint response, const QVariantMap &results);
+    void handleResponse(uint response, const QVariantMap &results, const QDBusMessage &message);
 
 private:
     enum class Action {
@@ -28,13 +29,15 @@ private:
         Open,
         OpenProject,
         SaveProject,
+        ConfirmProjectSuffix,
         Export
     };
 
+    void requestProjectSave(const QUrl &suggestedUrl, Action action);
     void requestFile(const QString &method, const QString &title,
                      QVariantMap options, Action action);
     bool connectToRequestPath(const QString &path);
-    void clearPending();
+    void clearPending(Action nextAction = Action::None);
     // Best-effort Close of the pending portal request, if there is one.
     void closePendingRequest();
 

@@ -1,9 +1,7 @@
 # Plan: `.qcut` as the project file extension
 
-QuickCut (Qt 6 / QML + C++, Windows and Linux). Implementation branch
-`feat/qcut-extension`, based on `ad84746` (QuickCut 0.2.0). The
-agent guide and planning-doc commits stay intact on their own branch; the
-combined local review branch brings those docs together with both features.
+**Status: implemented.** QuickCut (Qt 6 / QML + C++, Windows and Linux)
+uses `.qcut` as the default name for new editable projects.
 
 ## Behavior
 
@@ -14,6 +12,7 @@ combined local review branch brings those docs together with both features.
 | Save an open project | Writes in place without changing the extension |
 | Save Project As (Ctrl+Alt+Shift+S) | Suggests the current folder and base name with `.qcut`; a differently named copy leaves the original alone |
 | Enter the compatibility extension in Save / Save As | Keeps it without silently changing the path |
+| Enter a name with no extension | Windows adds `.qcut`; if the Linux file picker returns an extensionless name, QuickCut offers the `.qcut` name in a second dialog so you can confirm the exact destination |
 | Enter an unsupported suffix | Shows an error and writes nothing |
 
 **Compatibility:** QuickCut still opens and saves `.omacut` files shipped with
@@ -26,15 +25,19 @@ referenced, not copied or re-encoded.
 ## Implementation
 
 - `projectfile` owns the default suffix, supported glob list, and
-  case-insensitive path check. The backend save guard and the startup
-  argument router share the path check. Project serialization is unchanged.
+  case-insensitive path check. The backend checks both opening and saving
+  after platform dialogs; startup uses the same check to route its
+  argument. Project serialization is unchanged.
 - Save As replaces only the last extension in the suggested name, retaining
   the directory, other dots, and the complete base name.
 - The Windows picker advertises both types, defaults an extensionless save
   to `.qcut`, and validates the returned filename. MP4 behavior is unchanged.
 - The Linux portal picker advertises both types with case-insensitive
   globs written as bracket pairs, because portal globs are case-sensitive.
-  The backend supplies the Save dialog's suggested name.
+  The backend supplies the Save dialog's suggested name. If the first
+  response is still extensionless after any native defaults, QuickCut
+  suggests `.qcut` in one follow-up dialog. Nothing is written until the selected path has a supported
+  suffix and that exact path is confirmed.
 - Keep scratch names, portal request tokens, CMake targets, test file names,
   and environment variables unchanged.
 

@@ -79,13 +79,13 @@ public:
     QString currentName;
     QString currentPath;
 
-    void respondWith(const QString &uri) {
+    void respondWith(const QString &uri, uint response = 0, const QString &path = {}) {
         QVariantMap results;
         results.insert(QStringLiteral("uris"), QStringList{uri});
         QDBusMessage msg = QDBusMessage::createSignal(
-            currentPath, QStringLiteral("org.freedesktop.portal.Request"),
+            path.isEmpty() ? currentPath : path, QStringLiteral("org.freedesktop.portal.Request"),
             QStringLiteral("Response"));
-        msg << 0u << results;
+        msg << response << results;
         QDBusConnection::sessionBus().send(msg);
     }
 
@@ -423,6 +423,7 @@ private slots:
     void translatorUsesPreferredCatalog();
     void badProjectKeepsCurrentEdit();
     void projectExtensionsAreRecognised();
+    void openRejectsOtherProjectExtensions();
     void projectSavesAndReopensAsQcut();
     void legacyProjectSavesInPlace();
     void saveAsSuggestsQcut();
@@ -1428,6 +1429,43 @@ void BackendTests::projectExtensionsAreRecognised() {
         QVERIFY2(projectfile::isProjectPath(path), qPrintable(path));
     for (const QString &path : QStringList{"", "qcut", "a.json", "a.mp4", "a.qcut.mp4"})
         QVERIFY2(!projectfile::isProjectPath(path), qPrintable(path));
+}
+
+void BackendTests::openRejectsOtherProjectExtensions() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    const auto existing = QUrl::fromLocalFile(m_dir.filePath("open-suffix.qcut"));
+    const auto masqueradingProject = QUrl::fromLocalFile(m_dir.filePath("open-suffix.json"));
+    QVERIFY(backend.saveProject(existing));
+    QVERIFY(QFile::copy(existing.toLocalFile(), masqueradingProject.toLocalFile()));
+    // This is valid project JSON referencing valid footage, not a parse failure.
+    projectfile::Project decoded;
+    QString error;
+    QVERIFY2(projectfile::read(masqueradingProject.toLocalFile(), &decoded, &error), qPrintable(error));
+    backend.timeline()->setClip(0, 0.15, 0.8);
+    const auto expected = backend.timeline()->clips();
+    const auto expectedSource = backend.source();
+    QVERIFY(backend.projectDirty());
+
+    QSignalSpy failed(&backend, &Backend::projectError);
+    QSignalSpy busy(&backend, &Backend::busyChanged);
+    QSignalSpy opened(&backend, &Backend::infoChanged);
+    QVERIFY(!backend.loadProject(masqueradingProject));
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(failed.first().at(0).toString(), QStringLiteral("Choose a filename ending in .qcut or .omacut."));
+    backend.openProjectDialog();
+    emit picker->projectOpenSelected(masqueradingProject);
+    QCOMPARE(failed.count(), 2);
+    QCOMPARE(failed.last().at(0).toString(), failed.first().at(0).toString());
+    QCOMPARE(busy.count(), 0);
+    QCOMPARE(opened.count(), 0);
+    QCOMPARE(backend.projectUrl(), existing);
+    QCOMPARE(backend.timeline()->clips(), expected);
+    QCOMPARE(backend.source(), expectedSource);
+    QVERIFY(backend.projectDirty());
 }
 
 void BackendTests::projectSavesAndReopensAsQcut() {
@@ -5523,6 +5561,93 @@ void BackendTests::portalPickerReplacesAnUnansweredRequest() {
     QCOMPARE(projectSaved.first().at(0).toUrl(), savedProject);
     QCOMPARE(backend.projectUrl(), savedProject);
     QVERIFY(QFileInfo::exists(savedProject.toLocalFile()));
+
+    // Even when a portal lets people type an unfiltered filename, a valid
+    // project under an unsupported suffix must not disturb the current edit.
+    const auto wrongProject = QUrl::fromLocalFile(m_dir.filePath("portal.Open.json"));
+    QVERIFY(QFile::copy(savedProject.toLocalFile(), wrongProject.toLocalFile()));
+    backend.timeline()->setClip(0, 0.3, 0.8);
+    const auto dirtyClips = backend.timeline()->clips();
+    QSignalSpy projectErrors(&backend, &Backend::projectError);
+    backend.openProjectDialog();
+    QTRY_COMPARE(portal.openCalls, 5);
+    portal.respondWith(wrongProject.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(projectErrors.count(), 1);
+    QCOMPARE(backend.projectUrl(), savedProject);
+    QCOMPARE(backend.timeline()->clips(), dirtyClips);
+    QVERIFY(backend.projectDirty());
+
+    // Confirm the extensionless path first: the app must not touch either
+    // the selected name or an existing .qcut until the second reply agrees.
+    const auto noSuffix = QUrl::fromLocalFile(m_dir.filePath("portal-extensionless"));
+    const auto existingSuffix = QUrl::fromLocalFile(m_dir.filePath("portal-extensionless.qcut"));
+    {
+        QFile sentinel(existingSuffix.toLocalFile());
+        QVERIFY(sentinel.open(QIODevice::WriteOnly));
+        QCOMPARE(sentinel.write("keep"), qint64(4));
+    }
+    const auto readTarget = [&existingSuffix] {
+        QFile sentinel(existingSuffix.toLocalFile());
+        return sentinel.open(QIODevice::ReadOnly) ? sentinel.readAll() : QByteArray();
+    };
+    QList<bool> pendingStates;
+    connect(activePicker, &FilePicker::pendingChanged, &backend, [&] {
+        pendingStates.append(backend.filePickerActive());
+    });
+    backend.saveProjectDialog(true);
+    QTRY_COMPARE(portal.saveCalls, 2);
+    portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(portal.saveCalls, 3);
+    QCOMPARE(portal.currentName, existingSuffix.fileName());
+    QCOMPARE(pendingStates, (QList<bool>{true}));
+    QCOMPARE(projectSaved.count(), 1);
+    QVERIFY(!QFileInfo::exists(noSuffix.toLocalFile()));
+    QCOMPARE(readTarget(), QByteArray("keep"));
+    portal.respondWith(QString(), 1); // cancel the second dialog
+    QTRY_VERIFY(!backend.filePickerActive());
+    QCOMPARE(pendingStates, (QList<bool>{true, false}));
+    QCOMPARE(readTarget(), QByteArray("keep"));
+    QCOMPARE(backend.projectUrl(), savedProject);
+    QVERIFY(backend.projectDirty());
+
+    // Replacing the confirmation closes its request but does not unlock the
+    // editor until the replacement finishes. Its eventual reply is ignored.
+    pendingStates.clear();
+    backend.saveProjectDialog(true);
+    QTRY_COMPARE(portal.saveCalls, 4);
+    portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(portal.saveCalls, 5);
+    const QString supersededConfirmation = portal.currentPath;
+    backend.saveProjectDialog(true);
+    QTRY_COMPARE(portal.saveCalls, 6);
+    QTRY_COMPARE(portal.closeCalls, 3);
+    portal.respondWith(existingSuffix.toString(QUrl::FullyEncoded), 0, supersededConfirmation);
+    QTest::qWait(30);
+    QCOMPARE(pendingStates, (QList<bool>{true}));
+    QCOMPARE(projectSaved.count(), 1);
+    QCOMPARE(readTarget(), QByteArray("keep"));
+
+    portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(portal.saveCalls, 7);
+    QCOMPARE(pendingStates, (QList<bool>{true}));
+    portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(projectErrors.count(), 2);
+    QCOMPARE(portal.saveCalls, 7); // no third dialog
+    QCOMPARE(pendingStates, (QList<bool>{true, false}));
+    QCOMPARE(readTarget(), QByteArray("keep"));
+    QVERIFY(!QFileInfo::exists(noSuffix.toLocalFile()));
+
+    backend.saveProjectDialog(true);
+    QTRY_COMPARE(portal.saveCalls, 8);
+    portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(portal.saveCalls, 9);
+    portal.respondWith(existingSuffix.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(projectSaved.count(), 3); // bounced unsuffixed response and final accepted path
+    QCOMPARE(projectSaved.last().at(0).toUrl(), existingSuffix);
+    QCOMPARE(backend.projectUrl(), existingSuffix);
+    QVERIFY(!backend.projectDirty());
+    QVERIFY(readTarget() != QByteArray("keep"));
+    QVERIFY(!QFileInfo::exists(noSuffix.toLocalFile()));
 
     QDBusConnection::sessionBus().unregisterObject(
         QStringLiteral("/org/freedesktop/portal/desktop"));
