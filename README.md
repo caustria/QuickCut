@@ -10,9 +10,33 @@ Get the [latest QuickCut release](https://github.com/caustria/QuickCut/releases/
 
 Built using **Qt Quick (QML)** UI with the Material style — the same Qt stack Quickshell builds on — and **ffmpeg** for the cut. The C++ side compiles to a single executable; the QML is embedded in it via Qt resources.
 
+## Let an agent rough-cut it for you
+
+> [!TIP]
+> **Your footage can be in order and pre-cut before you open QuickCut.** A project file is plain JSON: which videos to use, and which seconds of each to play, in order. A coding agent like Claude Code or Codex can write one from your instructions ("intro first, drop the false starts, keep each answer under a minute"). It can also work from what's said in the footage, using a transcript with timestamps. Then you open it and only do the fine trimming.
+
+```bash
+quickcut edit.omacut     # quickcut.exe edit.omacut on Windows
+```
+
+```json
+{
+  "format": "omacut",
+  "version": 1,
+  "sources": ["media/interview.mp4", "media/b-roll.mov"],
+  "clips": [
+    { "source": 0, "in": 12.5, "out": 48.0 },
+    { "source": 1, "in": 0.0, "out": 6.25 },
+    { "source": 0, "in": 95.2, "out": 140.75 }
+  ]
+}
+```
+
+The agent only writes timestamps; it never touches or re-encodes your videos. When you save with **Ctrl+Shift+S**, QuickCut writes the same format, so the agent can pick up your changes and keep going. The **[agent guide](docs/agent-projects.md)** has the full format, the rules QuickCut checks, ffprobe and ffmpeg commands for finding cut points, and a prompt you can paste into your agent.
+
 ## Project files (this fork)
 
-Use **Ctrl+Shift+S** to save an editable `.omacut` file. Use **Ctrl+Alt+O** to reopen it. **Ctrl+Alt+Shift+S** (Save Project As) makes a separate project file. **Ctrl+S** still exports an MP4, just like upstream. Once a project has been saved or opened, exporting does not clear its unsaved-changes warning.
+Use **Ctrl+Shift+S** to save an editable `.omacut` file. Use **Ctrl+Alt+O** to reopen it, or pass it on the command line (`quickcut edit.omacut`). **Ctrl+Alt+Shift+S** (Save Project As) makes a separate project file. **Ctrl+S** still exports an MP4, just like upstream. Once a project has been saved or opened, exporting does not clear its unsaved-changes warning.
 
 QuickCut keeps the existing .omacut format and can open projects from earlier builds of this fork. The project stores your ordered cuts and paths to the original videos; it does not copy the footage. Keep the media alongside the project (or in a subfolder) if you want to move them together. If a source is missing or a project can’t be read, the existing edit stays open. The first cut opens at its in-point. Undo history is local to the session.
 
