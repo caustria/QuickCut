@@ -373,6 +373,10 @@ bool Backend::loadProject(const QUrl &url) {
         emit projectError(tr("Only local project files can be opened."));
         return false;
     }
+    if (!projectfile::isProjectPath(path)) {
+        emit projectError(tr("Choose a filename ending in .qcut or .omacut."));
+        return false;
+    }
     m_probing = true;
     emit busyChanged();
     const QPointer<Backend> guard(this);

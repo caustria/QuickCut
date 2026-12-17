@@ -218,13 +218,17 @@ void PortalFilePicker::openProject() {
 }
 
 void PortalFilePicker::saveProject(const QUrl &suggestedUrl) {
+    requestProjectSave(suggestedUrl, Action::SaveProject);
+}
+
+void PortalFilePicker::requestProjectSave(const QUrl &suggestedUrl, Action action) {
     const QFileInfo target(suggestedUrl.toLocalFile());
     QVariantMap opts;
     opts.insert(QStringLiteral("modal"), true);
     opts.insert(QStringLiteral("current_folder"), portalPathBytes(target.absolutePath()));
     opts.insert(QStringLiteral("current_name"), target.fileName());
     opts.insert(QStringLiteral("filters"), QVariant::fromValue(PortalFileFilters{projectFilter()}));
-    requestFile(QStringLiteral("SaveFile"), tr("Save Project"), opts, Action::SaveProject);
+    requestFile(QStringLiteral("SaveFile"), tr("Save Project"), opts, action);
 }
 
 void PortalFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int) {
@@ -370,7 +374,22 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit projectOpenSelected(url);
         return;
     }
-    if (action == Action::SaveProject) {
+    if (action == Action::SaveProject && url.isLocalFile() && url.host().isEmpty()) {
+        const QString path = url.toLocalFile();
+        const QFileInfo target(path);
+        const QString name = target.fileName();
+        if (QDir::isAbsolutePath(path) && !path.startsWith(QLatin1String("//"))
+            && !name.isEmpty() && !name.contains('.')) {
+            // The first dialog confirmed the extensionless path, not the
+            // possibly existing .qcut path. Ask again and never save a
+            // name other than the exact path returned by a dialog.
+            requestProjectSave(QUrl::fromLocalFile(
+                target.dir().filePath(name + "." + projectfile::defaultSuffix)),
+                Action::ConfirmProjectSuffix);
+            return;
+        }
+    }
+    if (action == Action::SaveProject || action == Action::ConfirmProjectSuffix) {
         emit projectSaveSelected(url);
         return;
     }

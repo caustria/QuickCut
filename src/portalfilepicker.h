@@ -28,9 +28,11 @@ private:
         Open,
         OpenProject,
         SaveProject,
+        ConfirmProjectSuffix,
         Export
     };
 
+    void requestProjectSave(const QUrl &suggestedUrl, Action action);
     void requestFile(const QString &method, const QString &title,
                      QVariantMap options, Action action);
     bool connectToRequestPath(const QString &path);
