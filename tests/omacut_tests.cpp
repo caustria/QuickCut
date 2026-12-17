@@ -384,6 +384,11 @@ private slots:
     void qmlExportQualityBlocksEditingKeys();
     void translatorUsesPreferredCatalog();
     void badProjectKeepsCurrentEdit();
+    void projectExtensionsAreRecognised();
+    void projectSavesAndReopensAsQcut();
+    void legacyProjectSavesInPlace();
+    void saveAsSuggestsQcut();
+    void saveRejectsOtherExtensions();
     void projectPickerSeparatesSaveFromExport();
     void qmlProjectShortcutsAndDirtyPrompt();
     void namedProjectRejectsExportToMissingSourcePath();
@@ -1369,6 +1374,103 @@ void BackendTests::badProjectKeepsCurrentEdit() {
     }
 }
 
+void BackendTests::projectExtensionsAreRecognised() {
+    QCOMPARE(projectfile::defaultSuffix, QStringLiteral("qcut"));
+    QCOMPARE(projectfile::projectNamePatterns(), (QStringList{"*.qcut", "*.omacut"}));
+    for (const QString &path : QStringList{"a.qcut", "a.QCUT", "a.omacut", "a.OmaCut", "my edit.2.qcut"})
+        QVERIFY2(projectfile::isProjectPath(path), qPrintable(path));
+    for (const QString &path : QStringList{"", "qcut", "a.json", "a.mp4", "a.qcut.mp4"})
+        QVERIFY2(!projectfile::isProjectPath(path), qPrintable(path));
+}
+
+void BackendTests::projectSavesAndReopensAsQcut() {
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    backend.timeline()->setClip(0, 0.1, 0.8);
+    const auto expected = backend.timeline()->clips();
+    const auto current = QUrl::fromLocalFile(m_dir.filePath("paired.qcut"));
+    const auto legacy = QUrl::fromLocalFile(m_dir.filePath("paired.omacut"));
+    QVERIFY(backend.saveProject(current));
+    QVERIFY(backend.saveProject(legacy));
+    QFile currentFile(current.toLocalFile());
+    QFile legacyFile(legacy.toLocalFile());
+    QVERIFY(currentFile.open(QIODevice::ReadOnly));
+    QVERIFY(legacyFile.open(QIODevice::ReadOnly));
+    const auto bytes = currentFile.readAll();
+    QCOMPARE(bytes, legacyFile.readAll());
+    const auto doc = QJsonDocument::fromJson(bytes).object();
+    QCOMPARE(doc.value("format").toString(), QStringLiteral("omacut"));
+    QCOMPARE(doc.value("version").toInt(), 1);
+    QVERIFY(!QFileInfo(doc.value("sources").toArray().at(0).toString()).isAbsolute());
+    currentFile.close();
+    legacyFile.close();
+    QVERIFY(backend.loadProject(current));
+    waitForProbe(backend);
+    QCOMPARE(backend.projectUrl(), current);
+    QCOMPARE(backend.timeline()->clips(), expected);
+}
+
+void BackendTests::legacyProjectSavesInPlace() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    const auto legacy = QUrl::fromLocalFile(m_dir.filePath("stays.OmaCut"));
+    const auto otherName = m_dir.filePath("stays.qcut");
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    QVERIFY(backend.saveProject(legacy));
+    QVERIFY(backend.loadProject(legacy));
+    waitForProbe(backend);
+    backend.timeline()->setClip(0, 0.15, 0.7);
+    QVERIFY(backend.projectDirty());
+    backend.saveProjectDialog();
+    QVERIFY(!backend.projectDirty());
+    QVERIFY(picker->projectSaveUrl.isEmpty());
+    QCOMPARE(backend.projectUrl(), legacy);
+    QVERIFY(!QFileInfo::exists(otherName));
+    projectfile::Project written;
+    QString error;
+    QVERIFY2(projectfile::read(legacy.toLocalFile(), &written, &error), qPrintable(error));
+    QCOMPARE(written.clips, backend.timeline()->clips());
+}
+
+void BackendTests::saveAsSuggestsQcut() {
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    backend.saveProjectDialog(true);
+    QCOMPARE(picker->projectSaveUrl, QUrl::fromLocalFile(m_dir.filePath("clip.qcut")));
+    QVERIFY(QDir(m_dir.path()).mkpath("save-as"));
+    const auto legacy = QUrl::fromLocalFile(m_dir.filePath("save-as/edit.v2.omacut"));
+    const auto current = QUrl::fromLocalFile(m_dir.filePath("save-as/edit.v2.qcut"));
+    QVERIFY(backend.saveProject(legacy));
+    QVERIFY(backend.loadProject(legacy));
+    waitForProbe(backend);
+    backend.saveProjectDialog(true);
+    QCOMPARE(picker->projectSaveUrl, current);
+    QCOMPARE(backend.projectUrl(), legacy);
+    QVERIFY(!QFileInfo::exists(current.toLocalFile()));
+}
+
+void BackendTests::saveRejectsOtherExtensions() {
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    QSignalSpy errors(&backend, &Backend::projectError);
+    const auto path = m_dir.filePath("do-not-write.json");
+    QVERIFY(!backend.saveProject(QUrl::fromLocalFile(path)));
+    QCOMPARE(errors.count(), 1);
+    QCOMPARE(errors.first().at(0).toString(),
+             QStringLiteral("Choose a local .qcut or .omacut file that is not a source video."));
+    QVERIFY(!QFileInfo::exists(path));
+    QVERIFY(!QFileInfo::exists(path + ".qcut"));
+}
+
 void BackendTests::projectPickerSeparatesSaveFromExport() {
     ThumbProvider provider;
     auto *picker = new FakeFilePicker;
@@ -1379,7 +1481,7 @@ void BackendTests::projectPickerSeparatesSaveFromExport() {
     waitForProbe(backend);
     backend.timeline()->setClip(0, 0.2, 0.8);
     backend.saveProjectDialog();
-    QCOMPARE(picker->projectSaveUrl.fileName(), QStringLiteral("clip.omacut"));
+    QCOMPARE(picker->projectSaveUrl.fileName(), QStringLiteral("clip.qcut"));
     QCOMPARE(picker->exportCount, 0);
     const auto project = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("picker.omacut")));
     emit picker->projectSaveSelected(project);
@@ -1388,7 +1490,7 @@ void BackendTests::projectPickerSeparatesSaveFromExport() {
     backend.saveProjectDialog();
     QVERIFY(!backend.projectDirty());
     backend.saveProjectDialog(true);
-    QCOMPARE(picker->projectSaveUrl, project);
+    QCOMPARE(picker->projectSaveUrl, QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("picker.qcut"))));
 }
 
 void BackendTests::qmlProjectShortcutsAndDirtyPrompt() {

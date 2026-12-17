@@ -458,9 +458,9 @@ bool Backend::saveProject(const QUrl &url) {
         return false;
     QString path;
     if (!isLocalAbsolutePath(url, &path)
-        || QFileInfo(path).suffix().compare(QStringLiteral("omacut"), Qt::CaseInsensitive) != 0
+        || !projectfile::isProjectPath(path)
         || isVideoPath(path)) {
-        emit projectError(tr("Choose a local .omacut file that is not a source video."));
+        emit projectError(tr("Choose a local .qcut or .omacut file that is not a source video."));
         return false;
     }
     projectfile::Project project;
@@ -509,10 +509,10 @@ void Backend::saveProjectDialog(bool saveAs) {
         saveProject(m_projectUrl);
         return;
     }
-    const QFileInfo src(m_videos.first().info.path);
-    m_filePicker->saveProject(m_projectUrl.isEmpty()
-        ? QUrl::fromLocalFile(src.dir().filePath(src.completeBaseName() + ".omacut"))
-        : m_projectUrl);
+    const QFileInfo src(m_projectUrl.isEmpty() ? m_videos.first().info.path
+                                              : m_projectUrl.toLocalFile());
+    m_filePicker->saveProject(QUrl::fromLocalFile(
+        src.dir().filePath(src.completeBaseName() + "." + projectfile::defaultSuffix)));
 }
 
 bool Backend::addVideo(const QUrl &url, double t) {

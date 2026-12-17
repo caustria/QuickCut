@@ -5,6 +5,10 @@
 #include "edit.h"
 
 namespace projectfile {
+inline const auto defaultSuffix = QStringLiteral("qcut");
+QStringList projectNamePatterns();
+bool isProjectPath(const QString &path);
+
 struct Project {
     QStringList sources;
     edit::Clips clips;

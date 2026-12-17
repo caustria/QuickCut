@@ -13,6 +13,7 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "projectfile.h"
 #include "theme.h"
 #include "thumbprovider.h"
 #include "translator.h"
@@ -81,7 +82,7 @@ int main(int argc, char *argv[]) {
     if (args.size() > 1) {
         const QFileInfo file(args.at(1));
         const QUrl url = QUrl::fromLocalFile(file.absoluteFilePath());
-        if (file.suffix().compare(QStringLiteral("omacut"), Qt::CaseInsensitive) == 0)
+        if (projectfile::isProjectPath(url.toLocalFile()))
             backend.loadProject(url);
         else
             backend.load(url);

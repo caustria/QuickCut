@@ -1,5 +1,7 @@
 #include "portalfilepicker.h"
 
+#include "projectfile.h"
+
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusArgument>
@@ -150,8 +152,10 @@ PortalFileFilters mp4Filters() {
 }
 
 PortalFileFilter projectFilter() {
-    return {QCoreApplication::translate("PortalFilePicker", "QuickCut project"),
-            {{0, QStringLiteral("*.omacut")}}};
+    PortalFileFilter result{QCoreApplication::translate("PortalFilePicker", "QuickCut project"), {}};
+    for (const auto &pattern : projectfile::projectNamePatterns())
+        result.rules.append({0, pattern});
+    return result;
 }
 
 QString portalToken() {
