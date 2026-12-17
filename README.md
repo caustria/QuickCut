@@ -79,7 +79,7 @@ Confirmations are answered from the keyboard: the arrows and Tab move between th
 - *Ctrl+Shift+Space*: Move the end of the clip under the playhead to the playhead.
 - *Ctrl+Z / Ctrl+Shift+Z*: Undo / redo.
 - *Z*: Zoom to the clip under the playhead for fine tuning (Z again zooms back out).
-- *C*: Toggle the compact timeline. Kept clips sit back to back; press a trim handle to show the footage it can restore, then release to close the gap. While holding the handle, Home (left) or End (right) restores all reachable footage on that side.
+- *C*: Toggle the compact timeline. Kept clips sit back to back; press a trim handle to show the footage it can restore, then release to close the gap. When zoomed out, drag to the bar edge to restore footage outside the pointer's normal range. While holding the handle, Home (left) or End (right) restores all reachable footage on that side.
 - *F*: Save the frame under the playhead as a PNG next to its video.
 - *Ctrl+O*: Open a new file to edit.
 - *Ctrl+Shift+O*: Add a video after the clip under the playhead.
