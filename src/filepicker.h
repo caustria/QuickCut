@@ -13,6 +13,8 @@ public:
 
     // Linux can supersede a pending portal request; Windows dialogs retain ownership.
     virtual bool pending() const { return false; }
+    // Editing must also stop during a supersedable Linux request.
+    virtual bool active() const { return pending(); }
     virtual void openVideo() = 0;
     virtual void openProject() = 0;
     virtual void saveProject(const QUrl &suggestedUrl) = 0;

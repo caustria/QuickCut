@@ -25,6 +25,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList videos READ videoList NOTIFY videosChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool fileDialogOpen READ fileDialogOpen NOTIFY fileDialogChanged)
+    Q_PROPERTY(bool filePickerActive READ filePickerActive NOTIFY fileDialogChanged)
     Q_PROPERTY(bool probing READ probing NOTIFY busyChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY busyChanged)
     Q_PROPERTY(QUrl projectUrl READ projectUrl NOTIFY projectChanged)
@@ -41,11 +42,12 @@ public:
     QUrl source() const { return m_videos.isEmpty() ? QUrl() : m_videos.first().url; }
     QUrl projectUrl() const { return m_projectUrl; }
     bool projectDirty() const { return m_timeline.clips() != m_savedClips; }
-    QVariantList videoList() const;
+    QVariantList videoList() const { return m_videoList; }
     // Busy while exporting or while a probe is in flight: either way the
     // set of videos is about to change, so opening or adding must wait.
     bool busy() const { return m_busy || m_probing; }
     bool fileDialogOpen() const;
+    bool filePickerActive() const;
     bool probing() const { return m_probing; }
     bool exporting() const { return m_busy; }
     QString status() const { return m_status; }
@@ -163,7 +165,9 @@ private:
     quint64 m_editRevision = 0;
     quint64 m_openProjectRevision = 0;
     quint64 m_openVideoRevision = 0;
+    void refreshVideoList();
     QList<Video> m_videos;
+    QVariantList m_videoList;
     int m_nextThumbKey = 0;
     // The open dialog adds a video at this sequence time, rather than starting over.
     bool m_adding = false;

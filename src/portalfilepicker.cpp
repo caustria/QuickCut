@@ -296,6 +296,7 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title,
     auto *watcher = new QDBusPendingCallWatcher(
         portal.asyncCall(method, QString(), title, options), this);
     m_pendingWatcher = watcher;
+    emit pendingChanged();
 
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, generation]() {
         QDBusPendingReply<QDBusObjectPath> reply = *watcher;
@@ -380,6 +381,7 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
 }
 
 void PortalFilePicker::clearPending() {
+    const bool wasActive = active();
     // A caller that never gets its reply must not outlive the request it
     // belonged to (repeated stuck requests would otherwise pile them up).
     if (m_pendingWatcher) {
@@ -395,4 +397,6 @@ void PortalFilePicker::clearPending() {
 
     m_pendingPath.clear();
     m_pendingAction = Action::None;
+    if (wasActive)
+        emit pendingChanged();
 }

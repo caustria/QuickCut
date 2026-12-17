@@ -1,4 +1,10 @@
 {
+  "%n clip(s) cut. V pastes after, Shift+V before.": {"one": "%n clip cut. V pastes after, Shift+V before.", "other": "%n clips cut. V pastes after, Shift+V before."},
+  "Cut the clip or selection": "Cut the clip or selection",
+  "Keep at least one clip.": "Keep at least one clip.",
+  "Nothing to paste. Press X to cut first.": "Nothing to paste. Press X to cut first.",
+  "Paste after / before": "Paste after / before",
+  "Select clips (Esc clears)": "Select clips (Esc clears)",
   "%1 already exists.": "%1 already exists.",
   "`ffmpeg` was not found on your PATH.": "`ffmpeg` was not found on your PATH.",
   "`ffprobe` was not found on your PATH. Install ffmpeg.": "`ffprobe` was not found on your PATH. Install ffmpeg.",
@@ -64,6 +70,12 @@
   "Saved, but couldn't reopen it, so the clips no longer match the file.": "Saved, but couldn't reopen it, so the clips no longer match the file.",
   "Show these shortcuts": "Show these shortcuts",
   "Skipped %n files that won't open.": {
+  "%n clip(s) cut. V pastes after, Shift+V before.": {"one": "%n clip cut. V pastes after, Shift+V before.", "other": "%n clips cut. V pastes after, Shift+V before."},
+  "Cut the clip or selection": "Cut the clip or selection",
+  "Keep at least one clip.": "Keep at least one clip.",
+  "Nothing to paste. Press X to cut first.": "Nothing to paste. Press X to cut first.",
+  "Paste after / before": "Paste after / before",
+  "Select clips (Esc clears)": "Select clips (Esc clears)",
     "one": "Skipped a file that won't open.",
     "other": "Skipped %n files that won't open."
   },

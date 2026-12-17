@@ -3,6 +3,7 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 QVariantList Timeline::clipList() const {
@@ -27,6 +28,7 @@ QVariantList Timeline::clipList() const {
 void Timeline::notifyClipsChanged() {
     m_clipListValid = false;
     m_cachedClipList.clear();
+    clearSelection();
     emit changed();
 }
 
@@ -43,6 +45,7 @@ void Timeline::reset(double duration) {
     m_undo.clear();
     m_redo.clear();
     m_gesture = false;
+    clearClipboard();
     notifyClipsChanged();
 }
 
@@ -53,6 +56,7 @@ void Timeline::restore(const QList<double> &sourceDurations, const edit::Clips &
     m_undo.clear();
     m_redo.clear();
     m_gesture = false;
+    clearClipboard();
     notifyClipsChanged();
 }
 
@@ -181,6 +185,139 @@ void Timeline::trimTo(double t, bool start) {
         setClip(i, at, m_clips[i].out);
     else
         setClip(i, m_clips[i].in, at);
+}
+
+QList<int> Timeline::validIndices(QList<int> indices) const {
+    indices.removeIf([this](int i) { return !validIndex(i); });
+    std::sort(indices.begin(), indices.end());
+    indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+    return indices;
+}
+
+void Timeline::updateSelection(QList<int> indices) {
+    if (indices == m_selection)
+        return;
+    m_selection = std::move(indices);
+    emit selectionChanged();
+}
+
+void Timeline::setSelection(QList<int> indices) {
+    m_anchor = -1;
+    updateSelection(validIndices(std::move(indices)));
+}
+
+void Timeline::clearSelection() {
+    m_anchor = -1;
+    updateSelection({});
+}
+
+void Timeline::toggleSelected(int index, int implicitIndex) {
+    if (!validIndex(index))
+        return;
+    auto next = m_selection;
+    if (next.isEmpty() && validIndex(implicitIndex))
+        next.append(implicitIndex);
+    auto at = std::lower_bound(next.cbegin(), next.cend(), index);
+    if (at != next.cend() && *at == index)
+        next.erase(at);
+    else
+        next.insert(at, index);
+    m_anchor = index;
+    updateSelection(std::move(next));
+}
+
+void Timeline::selectRange(int index, int implicitIndex) {
+    if (!validIndex(index))
+        return;
+    if (!validIndex(m_anchor))
+        m_anchor = validIndex(implicitIndex) ? implicitIndex : index;
+    QList<int> next;
+    next.reserve(std::abs(m_anchor - index) + 1);
+    for (int i = std::min(m_anchor, index); i <= std::max(m_anchor, index); ++i)
+        next.append(i);
+    updateSelection(std::move(next));
+}
+
+QList<int> Timeline::targetsAt(double t) const {
+    if (!m_selection.isEmpty())
+        return m_selection;
+    const int index = clipAt(t);
+    return index < 0 ? QList<int>{} : QList<int>{index};
+}
+
+void Timeline::clearClipboard() {
+    if (m_clipboard.isEmpty())
+        return;
+    m_clipboard.clear();
+    emit clipboardChanged();
+}
+
+bool Timeline::cutClips(const QList<int> &indices) {
+    return removeTargets(indices, true);
+}
+
+bool Timeline::removeClips(const QList<int> &indices) {
+    return removeTargets(indices, false);
+}
+
+bool Timeline::removeTargets(const QList<int> &indices, bool cut) {
+    const auto targets = validIndices(indices);
+    if (m_gesture || targets.isEmpty() || targets.size() == m_clips.size())
+        return false;
+
+    // Build the remainder once instead of shifting the list on every removal.
+    edit::Clips next, removed;
+    next.reserve(m_clips.size() - targets.size());
+    if (cut)
+        removed.reserve(targets.size());
+    auto target = targets.cbegin();
+    for (int i = 0; i < m_clips.size(); ++i) {
+        if (target != targets.cend() && *target == i) {
+            if (cut)
+                removed.append(std::as_const(m_clips)[i]);
+            ++target;
+        } else {
+            next.append(std::as_const(m_clips)[i]);
+        }
+    }
+    if (cut)
+        m_clipboard = std::move(removed);
+    apply(next);
+    if (cut)
+        emit clipboardChanged();
+    return true;
+}
+
+int Timeline::paste(double t, bool before) {
+    if (m_gesture || m_clipboard.isEmpty() || m_clips.isEmpty())
+        return -1;
+    for (const auto &clip : std::as_const(m_clipboard)) {
+        if (clip.source < 0 || clip.source >= m_sourceDurations.size()
+                || !std::isfinite(clip.in) || !std::isfinite(clip.out)
+                || clip.in < 0.0 || clip.out <= clip.in
+                || clip.out > std::as_const(m_sourceDurations)[clip.source]) {
+            clearClipboard();
+            return -1;
+        }
+    }
+    const int first = m_selection.isEmpty() ? clipAt(t) + (before ? 0 : 1)
+        : before ? m_selection.first() : m_selection.last() + 1;
+    edit::Clips next;
+    next.reserve(m_clips.size() + m_clipboard.size());
+    for (int i = 0; i < first; ++i)
+        next.append(std::as_const(m_clips)[i]);
+    next.append(m_clipboard);
+    for (qsizetype i = first; i < m_clips.size(); ++i)
+        next.append(std::as_const(m_clips)[i]);
+
+    QList<int> selected;
+    selected.reserve(m_clipboard.size());
+    for (int i = 0; i < m_clipboard.size(); ++i)
+        selected.append(first + i);
+    apply(next);
+    m_anchor = first;
+    updateSelection(std::move(selected));
+    return first;
 }
 
 void Timeline::removeClip(int index) {

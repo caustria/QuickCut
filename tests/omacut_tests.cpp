@@ -160,6 +160,7 @@ class ShortcutBackend : public QObject {
     Q_PROPERTY(QVariantList videos READ videos NOTIFY videosChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool fileDialogOpen READ fileDialogOpen NOTIFY fileDialogChanged)
+    Q_PROPERTY(bool filePickerActive READ fileDialogOpen NOTIFY fileDialogChanged)
     Q_PROPERTY(bool probing READ probing NOTIFY busyChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY busyChanged)
     Q_PROPERTY(QUrl projectUrl READ projectUrl NOTIFY projectChanged)
@@ -432,6 +433,14 @@ private slots:
     void qmlNumberKeysJumpThroughTheEdit();
     void qmlSpaceChordsSetTheClipEdges();
     void qmlKeysSplitAndRemoveClips();
+    void qmlSelectCutAndPasteClips();
+    void qmlHotkeyPanelFits();
+    void qmlClipboardPreservesPendingPlayAndRevealsPaste();
+    void qmlMoveIdenticalClipsClearsSelection();
+    void timelineSelectionLifecycle();
+    void timelineBlockClipboard();
+    void clipboardProjectRoundTripAndExport();
+    void sourceListCacheTracksChanges();
     void qmlBracketsJumpBetweenClipEdges();
     void qmlKeysMoveAndAddClips();
     void qmlZoomFocusesTheClip();
@@ -464,6 +473,7 @@ private slots:
     void playbackSeeksAcrossARealCut_data();
     void playbackSeeksAcrossARealCut();
     void playbackAdvancesOnEndOfMedia();
+    void playbackIgnoresEndOfMediaDuringPaste();
     void timelineAnswersWhereTimesFall();
     void timelineEditsAtATime();
     void trimArgsReencodeForPreciseCuts();
@@ -1144,7 +1154,10 @@ void BackendTests::windowsLockedExportKeepsEncodedVideo() {
 
 void BackendTests::qmlExportQualityBlocksEditingKeys() {
     ShortcutBackend backend(videoUrl(), 1.0);
+    backend.timeline.split(0.25);
     backend.timeline.split(0.5);
+    QVERIFY(backend.timeline.cutClips({0}));
+    backend.timeline.setSelection({1});
     backend.qualityChoices = {1080, 720};
     QmlHarness harness(backend);
     auto *window = harness.window();
@@ -1159,6 +1172,11 @@ void BackendTests::qmlExportQualityBlocksEditingKeys() {
     const auto playhead = bar->property("playheadSec");
     QTest::keyClick(window, Qt::Key_7);
     QTest::keyClick(window, Qt::Key_X);
+    QTest::keyClick(window, Qt::Key_D);
+    QTest::keyClick(window, Qt::Key_V);
+    QTest::keyClick(window, Qt::Key_V, Qt::ShiftModifier);
+    QCOMPARE(backend.timeline.clipboardCount(), 1);
+    QCOMPARE(backend.timeline.selection(), (QList<int>{1}));
     QTest::keyClick(window, Qt::Key_Space);
     QCOMPARE(bar->property("playheadSec"), playhead);
     QCOMPARE(backend.timeline.clips(), clips);
@@ -1168,6 +1186,11 @@ void BackendTests::qmlExportQualityBlocksEditingKeys() {
 
     backend.setFileDialogOpen(true);
     QTest::keyClick(window, Qt::Key_X);
+    QTest::keyClick(window, Qt::Key_D);
+    QTest::keyClick(window, Qt::Key_V);
+    QTest::keyClick(window, Qt::Key_V, Qt::ShiftModifier);
+    QCOMPARE(backend.timeline.clipboardCount(), 1);
+    QCOMPARE(backend.timeline.selection(), (QList<int>{1}));
     QCOMPARE(backend.timeline.clips(), clips);
     backend.setFileDialogOpen(false);
 
@@ -1242,6 +1265,74 @@ void BackendTests::projectReopensAndKeepsCuts() {
     QSignalSpy failed(&reopened, &Backend::exportFailed);
     reopened.exportClips(videoUrl(), expected);
     QCOMPARE(failed.count(), 1);
+}
+
+void BackendTests::sourceListCacheTracksChanges() {
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    const auto extra = QUrl::fromLocalFile(makeVideo(QStringLiteral("cache-extra.mp4"), 1, false));
+    QVERIFY(!extra.toLocalFile().isEmpty());
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    const QVariantList original = backend.videoList();
+    const QVariantList reread = backend.videoList();
+    QCOMPARE(original.size(), 1);
+    QVERIFY(original.constData() == reread.constData());
+    QVariantList observed;
+    connect(backend.timeline(), &Timeline::changed, &backend, [&] { observed = backend.videoList(); });
+    QVERIFY(backend.addVideo(extra, 0));
+    waitForProbe(backend);
+    QCOMPARE(observed.size(), 2);
+    QCOMPARE(observed.at(0), original.at(0));
+    QCOMPARE(observed.at(1).toMap().value("url").toUrl(), extra);
+    const auto project = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("cache.omacut")));
+    QVERIFY(backend.saveProject(project));
+    QVERIFY(backend.load(extra));
+    waitForProbe(backend);
+    QCOMPARE(observed.size(), 1);
+    QCOMPARE(observed.at(0).toMap().value("url").toUrl(), extra);
+    QVERIFY(backend.loadProject(project));
+    waitForProbe(backend);
+    QCOMPARE(observed.size(), 2);
+    QCOMPARE(observed.at(0).toMap().value("url").toUrl(), videoUrl());
+    QCOMPARE(observed.at(1).toMap().value("url").toUrl(), extra);
+}
+
+void BackendTests::clipboardProjectRoundTripAndExport() {
+    const QString first = makeVideo(QStringLiteral("clipboard first.mp4"), 1, false, "64x36", "30");
+    const QString extra = makeVideo(QStringLiteral("clipboard extra.mp4"), 2, true, "64x36", "30");
+    QVERIFY(!first.isEmpty());
+    QVERIFY(!extra.isEmpty());
+    const auto project = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("clipboard.omacut")));
+    const auto output = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("clipboard export.mp4")));
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QVERIFY(backend.load(QUrl::fromLocalFile(first)));
+    waitForProbe(backend);
+    QVERIFY(backend.addVideo(QUrl::fromLocalFile(extra), 0));
+    waitForProbe(backend);
+    auto &t = *backend.timeline();
+    t.split(0.5);
+    t.split(2);
+    const auto original = t.clips();
+    QCOMPARE(original.size(), 4);
+    QVERIFY(t.cutClips({2, 0}));
+    QCOMPARE(t.paste(t.duration(), false), 2);
+    QCOMPARE(t.paste(0, false), 4);
+    const edit::Clips expected{original[1], original[3], original[0], original[2], original[0], original[2]};
+    QCOMPARE(t.clips(), expected);
+    QVERIFY(backend.saveProject(project));
+    QVERIFY(backend.loadProject(project));
+    waitForProbe(backend);
+    QCOMPARE(t.clips(), expected);
+    QVERIFY(t.selection().isEmpty());
+    QCOMPARE(t.clipboardCount(), 0);
+    QSignalSpy done(&backend, &Backend::exportDone), failed(&backend, &Backend::exportFailed);
+    backend.exportClips(output, t.clips());
+    QTRY_VERIFY_WITH_TIMEOUT(done.count() + failed.count() > 0, 20000);
+    QCOMPARE(failed.count(), 0);
+    const auto probe = ffmpeg::probe(output.toLocalFile());
+    QVERIFY2(qAbs(probe.duration - edit::duration(expected)) < 0.15, qPrintable(QString("Probed %1 s, expected %2 s").arg(probe.duration).arg(edit::duration(expected))));
 }
 
 void BackendTests::badProjectKeepsCurrentEdit() {
@@ -2756,12 +2847,15 @@ void BackendTests::qmlKeysSplitAndRemoveClips() {
                               (edit::Clips{{0, 0.0, 5.0}, {0, 10.0, 20.0}}), 3000);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("unexported").toBool(), true, 3000);
 
-    // Delete too; the last clip stays.
-    QTest::keyClick(window, Qt::Key_Delete);
+    QCOMPARE(backend.timeline.clipboardCount(), 1);
+
+    // D removes, but the last clip stays.
+    QTest::keyClick(window, Qt::Key_D);
     QTRY_COMPARE_WITH_TIMEOUT(backend.timeline.clips(), (edit::Clips{{0, 0.0, 5.0}}), 3000);
     QTest::keyClick(window, Qt::Key_X);
     QTest::qWait(50);
     QCOMPARE(backend.timeline.clips(), (edit::Clips{{0, 0.0, 5.0}}));
+    QCOMPARE(backend.timeline.clipboardCount(), 1);
 
     // Undo steps back through each edit; redo steps forward again.
     QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
@@ -2773,6 +2867,184 @@ void BackendTests::qmlKeysSplitAndRemoveClips() {
     QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
     QTRY_COMPARE_WITH_TIMEOUT(backend.timeline.clips(),
                               (edit::Clips{{0, 0.0, 5.0}, {0, 10.0, 20.0}}), 3000);
+}
+
+static QPoint timelinePoint(QQuickItem *bar, int clip, double fraction = 0.5) {
+    const auto at = bar->property("positions").toList().value(clip).toMap();
+    const double start = at.value("start").toDouble(), end = at.value("end").toDouble();
+    const double x = (start + (end - start) * fraction - bar->property("windowStart").toDouble())
+        * bar->property("pxPerSec").toDouble();
+    return bar->mapToScene(QPointF(x, bar->height() / 2)).toPoint();
+}
+
+void BackendTests::qmlSelectCutAndPasteClips() {
+    ShortcutBackend backend(placeholderUrl(m_dir), 20);
+    QmlHarness harness(backend);
+    auto *window = showEditor(harness, backend);
+    auto *bar = harness.editBar();
+    QVERIFY(window && bar);
+    auto &t = backend.timeline;
+    for (double at : {4, 8, 12, 16})
+        t.split(at);
+    const auto original = t.clips();
+    const auto click = [&](int i, Qt::KeyboardModifiers mods, double fraction = 0.5) {
+        QTest::mouseClick(window, Qt::LeftButton, mods, timelinePoint(bar, i, fraction));
+    };
+    QSignalSpy scrub(bar, SIGNAL(scrub(double))), trim(bar, SIGNAL(scrubClip(int,double)));
+    QVERIFY(scrub.isValid() && trim.isValid());
+    QTRY_VERIFY(bar->width() > 300);
+    click(1, Qt::ControlModifier);
+    click(3, Qt::ControlModifier);
+    QCOMPARE(t.selection(), (QList<int>{0, 1, 3}));
+    QCOMPARE(playhead(harness), 0.0);
+    QCOMPARE(scrub.count(), 0);
+    click(1, Qt::ControlModifier);
+    QCOMPARE(t.selection(), (QList<int>{0, 3}));
+    click(4, Qt::ShiftModifier);
+    QCOMPARE(t.selection(), (QList<int>{1, 2, 3, 4}));
+    click(2, Qt::NoModifier);
+    QVERIFY(t.selection().isEmpty());
+    QVERIFY(playhead(harness) > 8 && playhead(harness) < 12);
+    click(1, Qt::ControlModifier, 0.01);
+    QCOMPARE(t.selection(), (QList<int>{1, 2}));
+    QCOMPARE(trim.count(), 0);
+    QTest::mouseDClick(window, Qt::LeftButton, Qt::ControlModifier, timelinePoint(bar, 4));
+    QCOMPARE(t.clips(), original);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(t.selection().isEmpty());
+
+    t.setSelection({1, 3});
+    QTest::keyClick(window, Qt::Key_X);
+    QCOMPARE(t.clips(), (edit::Clips{original[0], original[2], original[4]}));
+    QCOMPARE(t.clipboardCount(), 2);
+    QCOMPARE(playhead(harness), 4.0);
+    QVERIFY(window->property("noticeText").toString().contains(QStringLiteral("2 clip")));
+    bar->setProperty("playheadSec", 10.0);
+    QTest::keyClick(window, Qt::Key_V);
+    QCOMPARE(t.clips(), (edit::Clips{original[0], original[2], original[4], original[1], original[3]}));
+    QCOMPARE(t.selection(), (QList<int>{3, 4}));
+    QCOMPARE(playhead(harness), 12.0);
+
+    // Escape leaves the selection alone until the overlay is dismissed.
+    QTest::keyClick(window, Qt::Key_Question);
+    QTRY_VERIFY(window->property("helpVisible").toBool());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(!window->property("helpVisible").toBool());
+    QCOMPARE(t.selection(), (QList<int>{3, 4}));
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(t.selection().isEmpty());
+    bar->setProperty("playheadSec", 1.0);
+    QTest::keyClick(window, Qt::Key_V, Qt::ShiftModifier);
+    QCOMPARE(t.selection(), (QList<int>{0, 1}));
+    QCOMPARE(playhead(harness), 0.0);
+    QCOMPARE(t.clips().first(), original[1]);
+    const auto pasted = t.clips();
+    t.setSelection({0, 1, 2, 3, 4, 5, 6});
+    QTest::keyClick(window, Qt::Key_X);
+    QTest::keyClick(window, Qt::Key_D);
+    QCOMPARE(t.clips(), pasted);
+    QCOMPARE(t.clipboardCount(), 2);
+    QCOMPARE(window->property("noticeText").toString(), QStringLiteral("Keep at least one clip."));
+
+    QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+    QCOMPARE(t.clips().size(), 5);
+    QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+    QCOMPARE(t.clips().size(), 3);
+    QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+    QCOMPARE(t.clips(), original);
+    t.setSelection({4});
+    QTest::keyClick(window, Qt::Key_Delete);
+    QCOMPARE(t.clips().size(), 4);
+    QCOMPARE(playhead(harness), t.duration());
+    QTest::keyClick(window, Qt::Key_Backspace);
+    QCOMPARE(t.clips().size(), 3);
+    QCOMPARE(t.clipboardCount(), 2);
+}
+
+void BackendTests::qmlClipboardPreservesPendingPlayAndRevealsPaste() {
+    ShortcutBackend backend(placeholderUrl(m_dir), 20);
+    QmlHarness harness(backend);
+    auto *window = showEditor(harness, backend);
+    auto *bar = harness.editBar();
+    QVERIFY(window && bar);
+    auto *player = window->findChild<QMediaPlayer *>();
+    QVERIFY(player);
+    auto &t = backend.timeline;
+    t.split(4);
+    t.split(8);
+    t.setSelection({1});
+    QVERIFY(player->setProperty("pendingMs", 1));
+    QVERIFY(player->setProperty("pendingPlay", true));
+    QTest::keyClick(window, Qt::Key_X);
+    QCOMPARE(playhead(harness), 4.0);
+    QTRY_COMPARE(player->property("pendingMs").toInt(), 8000);
+    QVERIFY(player->property("pendingPlay").toBool());
+
+    bar->setProperty("playheadSec", 1.0);
+    QTest::keyClick(window, Qt::Key_Z);
+    QTRY_VERIFY(bar->property("zoomed").toBool());
+    QTest::keyClick(window, Qt::Key_V);
+    QCOMPARE(t.selection(), (QList<int>{1}));
+    QCOMPARE(playhead(harness), 4.0);
+    QVERIFY(!bar->property("zoomed").toBool());
+    QTRY_COMPARE(player->property("pendingMs").toInt(), 4000);
+    QVERIFY(player->property("pendingPlay").toBool());
+
+    QTest::keyClick(window, Qt::Key_Escape);
+    bar->setProperty("playheadSec", 1.0);
+    QTest::keyClick(window, Qt::Key_V, Qt::ShiftModifier);
+    QCOMPARE(t.selection(), (QList<int>{0}));
+    QCOMPARE(playhead(harness), 0.0);
+    QTRY_COMPARE(player->property("pendingMs").toInt(), 4000);
+    QVERIFY(player->property("pendingPlay").toBool());
+
+    // Simulate a position notification queued for the old clip while the
+    // timeline has already changed but its scheduled seek has not happened.
+    QVERIFY(player->setProperty("pendingMs", -1));
+    QVERIFY(player->setProperty("clip", 0));
+    QVERIFY(player->setProperty("pausedSourceTime", -1.0));
+    QVERIFY(QMetaObject::invokeMethod(window, "pasteClips", Q_ARG(QVariant, QVariant(false))));
+    QCOMPARE(playhead(harness), 4.0);
+    QVERIFY(window->property("editPositionPending").toBool());
+    QVERIFY(QMetaObject::invokeMethod(player, "positionChanged", Q_ARG(qint64, qint64(1))));
+    QCOMPARE(playhead(harness), 4.0);
+    QTRY_VERIFY(!window->property("editPositionPending").toBool());
+}
+
+void BackendTests::qmlMoveIdenticalClipsClearsSelection() {
+    ShortcutBackend backend(placeholderUrl(m_dir), 20);
+    QmlHarness harness(backend);
+    auto *window = showEditor(harness, backend);
+    auto *bar = harness.editBar();
+    QVERIFY(window && bar);
+    auto &t = backend.timeline;
+    const edit::Clips same{{0, 0, 4}, {0, 0, 4}};
+    t.restore({20}, same);
+    t.setSelection({1});
+    bar->setProperty("playheadSec", 5.0);
+    QTest::keyClick(window, Qt::Key_BracketLeft, Qt::AltModifier);
+    QCOMPARE(playhead(harness), 1.0);
+    QCOMPARE(t.clips(), same);
+    QVERIFY(t.selection().isEmpty());
+    QVERIFY(!t.canUndo());
+}
+
+void BackendTests::qmlHotkeyPanelFits() {
+    ShortcutBackend backend(placeholderUrl(m_dir), 20);
+    QmlHarness harness(backend);
+    auto *window = showEditor(harness, backend);
+    QVERIFY(window);
+    QTest::keyClick(window, Qt::Key_Question);
+    QTRY_VERIFY(window->property("helpVisible").toBool());
+    auto *panel = window->findChild<QQuickItem *>("hotkeyPanel");
+    QVERIFY(panel);
+    for (const auto &size : {QSize(960, 680), QSize(640, 460)}) {
+        window->resize(size);
+        QTRY_COMPARE(window->size(), size);
+        QTRY_VERIFY(panel->height() > 200);
+        QTRY_VERIFY(panel->height() <= size.height() - 16);
+        QTRY_VERIFY(panel->width() <= size.width() - 16);
+    }
 }
 
 void BackendTests::qmlBracketsJumpBetweenClipEdges() {
@@ -3416,6 +3688,9 @@ void BackendTests::qmlHelpOverlayBlocksEditingKeys() {
     QQuickWindow *window = showEditor(harness, backend);
     QVERIFY2(window, qPrintable(mainQmlPath()));
 
+    backend.timeline.split(12);
+    backend.timeline.split(18);
+    QVERIFY(backend.timeline.cutClips({2}));
     QTest::keyClick(window, Qt::Key_Question);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("helpVisible").toBool(), true, 3000);
 
@@ -3423,16 +3698,23 @@ void BackendTests::qmlHelpOverlayBlocksEditingKeys() {
     // the overlay.
     QTest::keyClick(window, Qt::Key_S);
     QTest::keyClick(window, Qt::Key_X);
+    QTest::keyClick(window, Qt::Key_D);
+    QTest::keyClick(window, Qt::Key_V);
+    QTest::keyClick(window, Qt::Key_V, Qt::ShiftModifier);
+    QCOMPARE(backend.timeline.clipboardCount(), 1);
     QTest::keyClick(window, Qt::Key_Right);
     QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
     QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
     QTest::keyClick(window, Qt::Key_Space);
     QTest::qWait(50);
-    QCOMPARE(backend.timeline.clips(), wholeVideo(20.0));
+    QCOMPARE(backend.timeline.clips(), (edit::Clips{{0, 0.0, 12.0}, {0, 12.0, 18.0}}));
     QCOMPARE(playhead(harness), 0.0);
     QCOMPARE(backend.openCount, 0);
     QCOMPARE(backend.exportCount, 0);
 
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, timelinePoint(harness.editBar(), 1));
+    QVERIFY(backend.timeline.selection().isEmpty());
+    window->setProperty("helpVisible", true);
     // Escape closes the overlay and the keys work again.
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE_WITH_TIMEOUT(window->property("helpVisible").toBool(), false, 3000);
@@ -3442,7 +3724,7 @@ void BackendTests::qmlHelpOverlayBlocksEditingKeys() {
     QTRY_COMPARE_WITH_TIMEOUT(playhead(harness), 1.0, 3000);
     QTest::keyClick(window, Qt::Key_S);
     QTRY_COMPARE_WITH_TIMEOUT(backend.timeline.clips(),
-                              (edit::Clips{{0, 0.0, 1.0}, {0, 1.0, 20.0}}), 3000);
+                              (edit::Clips{{0, 0.0, 1.0}, {0, 1.0, 12.0}, {0, 12.0, 18.0}}), 3000);
 }
 
 void BackendTests::qmlQuitConfirmsUnexportedEdit() {
@@ -3518,6 +3800,105 @@ void BackendTests::qmlQuitConfirmsUnexportedEdit() {
     QTest::keyClick(window, Qt::Key_Return);
     QTRY_VERIFY_WITH_TIMEOUT(!window->isVisible(), 3000);
     QCOMPARE(quitSpy.count(), 1);
+}
+
+void BackendTests::timelineSelectionLifecycle() {
+    Timeline t;
+    const edit::Clips initial{{0, 0, 4}, {0, 4, 8}, {0, 8, 12}, {0, 12, 16}, {0, 16, 20}};
+    t.restore({20}, initial);
+    QSignalSpy edits(&t, &Timeline::changed), selection(&t, &Timeline::selectionChanged);
+    t.toggleSelected(3, 0);
+    QCOMPARE(t.selection(), (QList<int>{0, 3}));
+    t.toggleSelected(0, 0);
+    QCOMPARE(t.selection(), (QList<int>{3}));
+    t.selectRange(2, 4);
+    QCOMPARE(t.selection(), (QList<int>{0, 1, 2}));
+    t.selectRange(4, 4);
+    QCOMPARE(t.selection(), (QList<int>{0, 1, 2, 3, 4}));
+    t.clearSelection();
+    t.selectRange(3, 4);
+    QCOMPARE(t.selection(), (QList<int>{3, 4}));
+    t.selectRange(1, 0);
+    QCOMPARE(t.selection(), (QList<int>{1, 2, 3, 4}));
+    t.setSelection({3, -1, 9, 3, 1});
+    QCOMPARE(t.targetsAt(19), (QList<int>{1, 3}));
+    QCOMPARE(edits.count(), 0);
+    QCOMPARE(selection.count(), 8);
+    QVERIFY(!t.canUndo());
+
+    const auto clears = [&](const std::function<void()> &change) {
+        t.setSelection({0});
+        const int was = selection.count();
+        change();
+        QCOMPARE(t.selection(), (QList<int>{}));
+        QCOMPARE(selection.count(), was + 1);
+    };
+    clears([&] { t.split(2); });
+    clears([&] { t.setClip(0, 0.25, 2); });
+    clears([&] { t.moveClip(0, 1); });
+    clears([&] { t.undo(); });
+    clears([&] { t.redo(); });
+    clears([&] { t.joinClips(2); });
+    clears([&] { t.removeClip(0); });
+    clears([&] { t.addSource(10, 0); });
+    clears([&] { t.reset(20); });
+    clears([&] { t.restore({20}, initial); });
+    QCOMPARE(t.targetsAt(20), (QList<int>{4}));
+}
+
+void BackendTests::timelineBlockClipboard() {
+    Timeline t;
+    const edit::Clip a{0, 0, 1}, b{1, 0, 2}, c{0, 3, 4}, d{1, 3, 4};
+    const edit::Clips initial{a, b, c, d};
+    t.restore({4, 4}, initial);
+    QSignalSpy changed(&t, &Timeline::changed), clipboard(&t, &Timeline::clipboardChanged);
+    QCOMPARE(t.paste(0, false), -1);
+    QVERIFY(t.cutClips({3, 1, 1, -42, 5}));
+    QCOMPARE(t.clips(), (edit::Clips{a, c}));
+    QCOMPARE(t.clipboardCount(), 2);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(clipboard.count(), 1);
+    QVERIFY(!t.cutClips({0, 1}));
+    QVERIFY(!t.removeClips({0, 1}));
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(clipboard.count(), 1);
+    t.undo();
+    QCOMPARE(t.clips(), initial);
+    QVERIFY(!t.canUndo());
+    QCOMPARE(t.clipboardCount(), 2);
+    t.redo();
+    QCOMPARE(t.clips(), (edit::Clips{a, c}));
+    QCOMPARE(t.paste(1.5, false), 2);
+    QCOMPARE(t.clips(), (edit::Clips{a, c, b, d}));
+    QCOMPARE(t.selection(), (QList<int>{2, 3}));
+    QCOMPARE(t.paste(0, false), 4);
+    QCOMPARE(t.clips(), (edit::Clips{a, c, b, d, b, d}));
+    t.undo();
+    QCOMPARE(t.clips(), (edit::Clips{a, c, b, d}));
+    QCOMPARE(t.paste(0, true), 0);
+    QCOMPARE(t.clips(), (edit::Clips{b, d, a, c, b, d}));
+    t.setSelection({4, 2});
+    QCOMPARE(t.paste(0, true), 2);
+    QCOMPARE(t.clips(), (edit::Clips{b, d, b, d, a, c, b, d}));
+    QCOMPARE(t.selection(), (QList<int>{2, 3}));
+    QVERIFY(t.removeClips(t.selection()));
+    QCOMPARE(t.clips(), (edit::Clips{b, d, a, c, b, d}));
+    QCOMPARE(t.clipboardCount(), 2);
+    t.addSource(6, 0);
+    QCOMPARE(t.clipboardCount(), 2);
+    t.reset(4);
+    QCOMPARE(t.clipboardCount(), 0);
+
+    // Defensively reject a stale or malformed source index, not the edit.
+    t.restore({4}, {{-1, 0, 1}, a, {8, 0, 1}});
+    QVERIFY(t.cutClips({0, 2}));
+    QCOMPARE(t.paste(0, false), -1);
+    QCOMPARE(t.clipboardCount(), 0);
+    QCOMPARE(t.clips(), (edit::Clips{a}));
+    t.restore({4, 4}, initial);
+    QVERIFY(t.cutClips({0}));
+    t.restore({4, 4}, initial);
+    QCOMPARE(t.clipboardCount(), 0);
 }
 
 void BackendTests::timelineSplitsTrimsAndJoins() {
@@ -3632,6 +4013,37 @@ void BackendTests::playbackSeeksAcrossARealCut() {
     QVERIFY(player->setProperty("position", 4980));
     QCOMPARE(player->property("clip").toInt(), 1);
     QCOMPARE(player->property("position").toInt(), expectedPosition);
+    QCOMPARE(player->property("playbackState").toInt(), int(QMediaPlayer::PlayingState));
+}
+
+void BackendTests::playbackIgnoresEndOfMediaDuringPaste() {
+    ShortcutBackend backend(placeholderUrl(m_dir), 12);
+    backend.timeline.restore({12}, {{0, 0, 4}, {0, 4, 8}, {0, 8, 12}});
+    QVERIFY(backend.timeline.cutClips({1}));
+    QFile main(mainQmlPath());
+    QVERIFY(main.open(QIODevice::ReadOnly));
+    QByteArray source = main.readAll();
+    source.replace("    MediaPlayer {", "    PlaybackTest.FakeMediaPlayer {");
+    source.prepend("import \"../tests\" as PlaybackTest\n");
+    QmlHarness harness(backend, source);
+    auto *window = harness.window();
+    QVERIFY(window);
+    auto *player = window->findChild<QObject *>("playbackTestPlayer");
+    QVERIFY(player);
+    QVERIFY(player->setProperty("source", backend.source()));
+    QVERIFY(QMetaObject::invokeMethod(player, "show", Q_ARG(QVariant, 0),
+                                      Q_ARG(QVariant, 0.5), Q_ARG(QVariant, true)));
+    QCOMPARE(playhead(harness), 0.5);
+    QVERIFY(QMetaObject::invokeMethod(window, "pasteClips", Q_ARG(QVariant, QVariant(false))));
+    QCOMPARE(playhead(harness), 4.0);
+    QVERIFY(window->property("editPositionPending").toBool());
+    QVERIFY(player->setProperty("playbackState", int(QMediaPlayer::StoppedState)));
+    QVERIFY(player->setProperty("position", 12000));
+    QVERIFY(player->setProperty("mediaStatus", int(QMediaPlayer::EndOfMedia)));
+    QTRY_VERIFY(!window->property("editPositionPending").toBool());
+    QTest::qWait(30); // Let any accidentally queued EOF handler run.
+    QCOMPARE(player->property("clip").toInt(), 1);
+    QCOMPARE(player->property("position").toInt(), 4000);
     QCOMPARE(player->property("playbackState").toInt(), int(QMediaPlayer::PlayingState));
 }
 
@@ -4610,16 +5022,42 @@ void BackendTests::portalPickerReplacesAnUnansweredRequest() {
         QStringLiteral("/org/freedesktop/portal/desktop"), &portal,
         QDBusConnection::ExportAllSlots);
 
-    PortalFilePicker picker;
-    QSignalSpy openSpy(&picker, &FilePicker::openSelected);
-    QSignalSpy failedSpy(&picker, &FilePicker::failed);
+    auto *activePicker = new PortalFilePicker;
+    ThumbProvider provider;
+    Backend backend(&provider, activePicker);
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    backend.timeline()->split(0.25);
+    backend.timeline()->split(0.5);
+    QVERIFY(backend.timeline()->cutClips({0}));
+    QmlHarness harness(backend);
+    auto *window = harness.window();
+    auto *bar = harness.editBar();
+    QVERIFY(window && bar);
+    QTRY_VERIFY(window->isActive());
+    QSignalSpy openSpy(activePicker, &FilePicker::openSelected);
+    QSignalSpy failedSpy(activePicker, &FilePicker::failed);
+
 
     // The first request is never answered, as if the portal died with the
     // dialog up. Asking again must close it and open a fresh dialog
     // instead of dropping the request on the floor.
-    picker.openVideo();
+    activePicker->openVideo();
     QTRY_COMPARE_WITH_TIMEOUT(portal.openCalls, 1, 5000);
-    picker.openVideo();
+    QVERIFY(backend.filePickerActive());
+    QVERIFY(!backend.fileDialogOpen()); // The Linux request can still be replaced.
+    QVERIFY(!bar->isEnabled());
+    QVERIFY(!dropUrls(window, {videoUrl()}));
+    const auto clips = backend.timeline()->clips();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, timelinePoint(bar, 1));
+    QTest::keyClick(window, Qt::Key_X);
+    QTest::keyClick(window, Qt::Key_D);
+    QTest::keyClick(window, Qt::Key_V);
+    QTest::keyClick(window, Qt::Key_V, Qt::ShiftModifier);
+    QCOMPARE(backend.timeline()->clips(), clips);
+    QVERIFY(backend.timeline()->selection().isEmpty());
+    QCOMPARE(backend.timeline()->clipboardCount(), 1);
+    activePicker->openVideo();
     QTRY_COMPARE_WITH_TIMEOUT(portal.openCalls, 2, 5000);
     QTRY_COMPARE_WITH_TIMEOUT(portal.closeCalls, 1, 5000);
     QCOMPARE(failedSpy.count(), 0);
@@ -4628,6 +5066,7 @@ void BackendTests::portalPickerReplacesAnUnansweredRequest() {
     portal.respondWith(videoUrl().toString());
     QTRY_COMPARE_WITH_TIMEOUT(openSpy.count(), 1, 5000);
     QCOMPARE(openSpy.first().at(0).toUrl(), videoUrl());
+    QVERIFY(!backend.filePickerActive());
 
     // Destroying the picker with a dialog still open closes the pending request.
     {
@@ -4880,7 +5319,7 @@ void BackendTests::qmlTimelineViewDependsOnlyOnTheEdit() {
         const BarView was = editor.view();
         const bool zoomed = editor.bar->property("zoomed").toBool();
         const int count = before.size();
-        const int pick = int(random.bounded(15));
+        const int pick = int(random.bounded(22));
         int trimmed = -1;  // A clip trimmed shorter, which must move no other clip.
         // An edit made from the keyboard at the playhead, the way a person
         // does it, and the frame that was under the playhead then.
@@ -4988,6 +5427,47 @@ void BackendTests::qmlTimelineViewDependsOnlyOnTheEdit() {
             const bool earlier = random.bounded(2);
             keyAt(earlier ? QStringLiteral("Alt+[") : QStringLiteral("Alt+]"),
                   earlier ? Qt::Key_BracketLeft : Qt::Key_BracketRight, Qt::AltModifier);
+        } else if (pick == 15 || pick == 16) {
+            const int i = int(random.bounded(count));
+            const QPoint at = timelinePoint(editor.bar, i);
+            if (at.x() < 0 || at.x() >= editor.window->width())
+                continue;
+            const auto t = editor.bar->property("playheadSec");
+            history << QStringLiteral("%1 click %2").arg(pick == 15 ? "Ctrl" : "Shift").arg(i);
+            QTest::mouseClick(editor.window, Qt::LeftButton,
+                              pick == 15 ? Qt::ControlModifier : Qt::ShiftModifier, at);
+            QCOMPARE(editor.bar->property("playheadSec"), t);
+            QCOMPARE(timeline.clips(), before);
+        } else if (pick >= 17 && pick <= 20) {
+            const double t = uniform(0, timeline.duration());
+            editor.bar->setProperty("playheadSec", t);
+            const auto targets = timeline.targetsAt(t);
+            const auto selection = timeline.selection();
+            if (pick <= 18) {
+                history << (pick == 17 ? QStringLiteral("X") : QStringLiteral("D"));
+                QTest::keyClick(editor.window, pick == 17 ? Qt::Key_X : Qt::Key_D);
+                if (targets.size() == before.size()) {
+                    QCOMPARE(timeline.clips(), before);
+                } else if (!selection.isEmpty()) {
+                    QCOMPARE(editor.bar->property("playheadSec").toDouble(), timeline.clipStart(targets.first()));
+                }
+            } else {
+                const bool beforeTarget = pick == 20;
+                const int index = beforeTarget ? targets.first() : targets.last() + 1;
+                const int size = timeline.clipboardCount();
+                history << (beforeTarget ? QStringLiteral("Shift+V") : QStringLiteral("V"));
+                QTest::keyClick(editor.window, Qt::Key_V, beforeTarget ? Qt::ShiftModifier : Qt::NoModifier);
+                QCOMPARE(timeline.clips().size(), before.size() + size);
+                if (size) {
+                    QCOMPARE(timeline.selection().first(), index);
+                    QCOMPARE(timeline.selection().last(), index + size - 1);
+                    QCOMPARE(editor.bar->property("playheadSec").toDouble(), timeline.clipStart(index));
+                }
+            }
+        } else if (pick == 21) {
+            history << QStringLiteral("Escape");
+            QTest::keyClick(editor.window, Qt::Key_Escape);
+            QVERIFY(timeline.selection().isEmpty());
         } else if (pick == 9) {
             if (timeline.sourceDurations().size() >= 3) continue;
             // Another video, shorter, after the clip under t. Every video key
@@ -5039,12 +5519,14 @@ void BackendTests::qmlTimelineViewDependsOnlyOnTheEdit() {
             QVERIFY2(reached >= editor.bar->width() - 1, failure(QStringLiteral("blank track past %1px of %2px").arg(reached).arg(editor.bar->width())));
         }
 
-        // No clip runs into the footage of the next one picking up later in
-        // the same video: a handle stops there.
-        for (int i = 0; i + 1 < clips.size(); ++i)
-            QVERIFY2(clips[i].source != clips[i + 1].source || clips[i + 1].in <= clips[i].in + kNoise
-                         || clips[i + 1].in >= clips[i].out - 0.001,
-                     failure(QStringLiteral("clip %1 runs into the footage of clip %2").arg(i).arg(i + 1)));
+        // Only a handle edit is constrained by a neighbour that previously
+        // carried on. Clipboard copies may overlap source footage on purpose.
+        if (pick >= 2 && pick <= 4 && clips.size() == before.size()) {
+            for (int i = 0; i + 1 < clips.size(); ++i)
+                if (before[i].source == before[i + 1].source && before[i + 1].in > before[i].out - 0.001)
+                    QVERIFY2(clips[i + 1].in >= clips[i].out - 0.001,
+                             failure(QStringLiteral("a handle crossed the boundary of clips %1/%2").arg(i).arg(i + 1)));
+        }
 
         // Zoomed in, some clip is in view.
         if (editor.bar->property("zoomed").toBool()) {
@@ -5074,6 +5556,7 @@ void BackendTests::qmlTimelineViewDependsOnlyOnTheEdit() {
         });
         fresh.bar->setProperty("zoomed", editor.bar->property("zoomed"));
         fresh.bar->setProperty("playheadSec", editor.bar->property("playheadSec"));
+        fresh.backend.timeline.setSelection(timeline.selection());
         const BarView expected = fresh.view();
         QVERIFY2(now.positions == expected.positions, failure(QStringLiteral("clips sit differently than in a fresh editor")));
         QVERIFY2(now.windowStart == expected.windowStart && now.windowEnd == expected.windowEnd,

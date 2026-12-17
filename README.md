@@ -29,6 +29,8 @@ Handles catch on neighbouring clip edges and the playhead.
 
 Confirmations are answered from the keyboard: the arrows and Tab move between the buttons, Enter presses one, a button's underlined letter presses that one (with or without Alt), and Escape backs out.
 
+**Ctrl+click** toggles a clip into or out of the selection. **Shift+click** selects a range. The bright frames show which clips cut and remove will affect. With no selection, they act on the clip under the playhead. Use **X**, then **V** or **Shift+V**, to move clips as a group. The clipboard stays in QuickCut and is cleared when you open a different video or project.
+
 ## Hotkeys
 
 - *Space*: Start/stop video playback.
@@ -38,7 +40,10 @@ Confirmations are answered from the keyboard: the arrows and Tab move between th
 - *Alt+Left/Right*: Pause and move the playhead by one video frame. Hold to move it by 0.2 seconds at a time.
 - *[ / ]*: Jump to the previous / next clip edge.
 - *S*: Split the clip at the playhead.
-- *X, Delete*: Remove the clip under the playhead.
+- *X*: Cut the highlighted clip or selection.
+- *D / Delete / Backspace*: Remove the highlighted clip or selection without changing the clipboard.
+- *V / Shift+V*: Paste the cut clips after / before the highlighted clip or selection.
+- *Escape*: Close the open overlay, or clear the clip selection.
 - *Alt+[ / Alt+]*: Move the clip under the playhead earlier / later.
 - *Ctrl+Space*: Move the start of the clip under the playhead to the playhead.
 - *Ctrl+Shift+Space*: Move the end of the clip under the playhead to the playhead.

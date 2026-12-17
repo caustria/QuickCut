@@ -48,7 +48,7 @@ ApplicationWindow {
     // A confirmation or the shortcuts overlay is up, and has the keyboard.
     readonly property bool overlayOpen: quitConfirmVisible || openConfirmVisible || helpVisible
         || exportQualityVisible || recoveredExport !== "" || backend.fileDialogOpen
-    readonly property bool editing: hasVideo && timeline.duration > 0 && !overlayOpen && !backend.probing && !editBar.interacting
+    readonly property bool editing: hasVideo && timeline.duration > 0 && !overlayOpen && !backend.filePickerActive && !backend.probing && !editBar.interacting
 
     Material.theme: Material.Dark
     Material.accent: win.accent
@@ -101,7 +101,7 @@ ApplicationWindow {
     function dropVideos(urls) {
         // Pass a JS array rather than the native QList<QUrl> wrapper: older
         // Qt releases do not reliably convert that wrapper to QVariantList.
-        return !overlayOpen && backend.addVideos(urls.map(url => url.toString()), editBar.playheadSec);
+        return !overlayOpen && !backend.filePickerActive && backend.addVideos(urls.map(url => url.toString()), editBar.playheadSec);
     }
     function exportVideo() {
         if (!win.hasVideo || timeline.duration <= 0 || backend.busy || overlayOpen)
@@ -144,6 +144,7 @@ ApplicationWindow {
     function seekTo(seconds) {
         if (!win.hasVideo || timeline.duration <= 0)
             return;
+        editPositionPending = false;
         var t = Math.max(0, Math.min(seconds, timeline.duration));
         var i = timeline.clipAt(t), clip = timeline.clips[i];
         editBar.playheadSec = t;
@@ -208,8 +209,49 @@ ApplicationWindow {
         var into = t - timeline.clipStart(i);
         if (i + direction < 0 || i + direction >= timeline.clips.length)
             return;
+        timeline.clearSelection();
         timeline.moveClip(i, i + direction);
         seekTo(timeline.clipStart(i + direction) + into);
+    }
+    // An old decoder position must not move the playhead before the queued
+    // edit resync has applied an intentional relocation.
+    property bool editPositionPending: false
+    property bool playAfterEditPosition: false
+    function positionAfterEdit(seconds) {
+        if (!editPositionPending)
+            playAfterEditPosition = player.pendingMs >= 0 ? player.pendingPlay : playing();
+        editPositionPending = true;
+        editBar.playheadSec = seconds;
+    }
+    function removeTargets(cut) {
+        const targets = timeline.targetsAt(editBar.playheadSec);
+        const hadSelection = timeline.selection.length > 0;
+        if (!targets.length)
+            return;
+        if (!(cut ? timeline.cutClips(targets) : timeline.removeClips(targets))) {
+            if (targets.length === timeline.clips.length)
+                showNotice(qsTr("Keep at least one clip."));
+            return;
+        }
+        // Timeline.changed already schedules a resync, preserving pending play.
+        if (hadSelection) {
+            positionAfterEdit(timeline.clipStart(targets[0]));
+            const survivor = Math.min(targets[0], timeline.clips.length - 1);
+            editBar.revealClips(survivor, survivor);
+        }
+        if (cut)
+            showNotice(qsTr("%n clip(s) cut. V pastes after, Shift+V before.", "", targets.length));
+    }
+    function pasteClips(before) {
+        if (timeline.clipboardCount === 0) {
+            showNotice(qsTr("Nothing to paste. Press X to cut first."));
+            return;
+        }
+        const first = timeline.paste(editBar.playheadSec, before);
+        if (first >= 0) {
+            positionAfterEdit(timeline.clipStart(first));
+            editBar.revealClips(first, first + timeline.clipboardCount - 1);
+        }
     }
     property bool quitting: false
     function requestQuit() {
@@ -400,11 +442,35 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequences: ["X", "Delete", "Backspace"]
+        sequence: "X"
         context: Qt.ApplicationShortcut
         autoRepeat: false
         enabled: win.editing
-        onActivated: timeline.removeAt(editBar.playheadSec)
+        onActivated: win.removeTargets(true)
+    }
+
+    Shortcut {
+        sequences: ["D", "Delete", "Backspace"]
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: win.editing
+        onActivated: win.removeTargets(false)
+    }
+
+    Shortcut {
+        sequence: "V"
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: win.editing
+        onActivated: win.pasteClips(false)
+    }
+
+    Shortcut {
+        sequence: "Shift+V"
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: win.editing
+        onActivated: win.pasteClips(true)
     }
 
     Shortcut {
@@ -543,6 +609,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
+        autoRepeat: false
         enabled: !backend.fileDialogOpen
         onActivated: {
             if (win.recoveredExport !== "")
@@ -555,6 +622,8 @@ ApplicationWindow {
                 win.openConfirmVisible = false;
             else if (win.helpVisible)
                 win.helpVisible = false;
+            else if (win.editing)
+                timeline.clearSelection();
         }
     }
 
@@ -663,6 +732,10 @@ ApplicationWindow {
             if (mediaStatus === MediaPlayer.LoadingMedia)
                 loadStarted = true;
             if (mediaStatus === MediaPlayer.EndOfMedia) {
+                // This is EOF for the pre-edit position. Do not queue it
+                // behind the resync, where it could skip the newly pasted clip.
+                if (win.editPositionPending)
+                    return;
                 if (priming) {
                     Qt.callLater(finishPriming);
                     return;
@@ -693,6 +766,8 @@ ApplicationWindow {
                 lateEofResumeMs = Math.round(next.in * 1000);
         }
         function finishEndOfMedia() {
+            if (win.editPositionPending)
+                return;
             if (!wasPlaying || pendingMs >= 0 || clip < 0 || clip >= timeline.clips.length)
                 return;
             if (lateEofResumeMs >= 0) {
@@ -718,6 +793,8 @@ ApplicationWindow {
             }
         }
         onPositionChanged: {
+            if (win.editPositionPending)
+                return;
             if (priming) {
                 if (player.position > primeMs)
                     finishPriming();
@@ -757,6 +834,9 @@ ApplicationWindow {
         }
     }
     function resync() {
+        const forceSeek = editPositionPending;
+        const andPlay = forceSeek ? playAfterEditPosition : playing();
+        editPositionPending = false;
         if (!hasVideo || timeline.duration <= 0 || editBar.interacting)
             return;
         var t = Math.min(editBar.playheadSec, timeline.duration);
@@ -769,13 +849,13 @@ ApplicationWindow {
             return;
         }
         // Still playing the right stretch, e.g. after a split: no need to seek.
-        if (playing() && backend.videos[clip.source].url.toString() === player.source.toString()
+        if (!forceSeek && playing() && backend.videos[clip.source].url.toString() === player.source.toString()
                 && Math.abs(sourceTime - player.position / 1000) < 0.1) {
             player.clip = i;
             return;
         }
         editBar.playheadSec = t;
-        player.show(i, sourceTime, playing());
+        player.show(i, sourceTime, andPlay);
     }
 
     Component {
@@ -993,15 +1073,19 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 // Frozen while a probe is in flight: it is about to replace
                 // or extend the timeline the bar is showing.
-                enabled: !backend.probing
+                enabled: !backend.probing && !backend.filePickerActive && !win.overlayOpen
                 accent: win.accent
                 accentForeground: win.accentForeground
                 onScrub: (seconds) => {
+                    win.editPositionPending = false
                     var t = Math.max(0, Math.min(seconds, timeline.duration))
                     var i = timeline.clipAt(t), clip = timeline.clips[i]
                     if (clip) win.requestDragPreview(i, clip.in + t - clip.start)
                 }
-                onScrubClip: (index, sourceTime) => win.requestDragPreview(index, sourceTime)
+                onScrubClip: (index, sourceTime) => {
+                    win.editPositionPending = false
+                    win.requestDragPreview(index, sourceTime)
+                }
                 onScrubFinished: (commit) => win.finishDragPreview(commit)
             }
 
@@ -1065,7 +1149,7 @@ ApplicationWindow {
         objectName: "videoDropArea"
         anchors.fill: parent
         z: 5
-        enabled: !win.overlayOpen && !backend.busy
+        enabled: !win.overlayOpen && !backend.filePickerActive && !backend.busy
         // Only local files: "file:-report" or "file:http://..." would reach
         // ffprobe as an option or an address, and "file:////host/..." is a
         // network share.
@@ -1139,13 +1223,15 @@ ApplicationWindow {
 
         DialogPanel {
             anchors.centerIn: parent
-            width: helpColumn.width + 56
-            height: helpColumn.height + 48
+            objectName: "hotkeyPanel"
+            width: Math.min(parent.width - 24, 900)
+            height: helpColumn.implicitHeight + 32
 
             Column {
                 id: helpColumn
                 anchors.centerIn: parent
-                spacing: 10
+                width: parent.width - 32
+                spacing: 8
 
                 Label {
                     text: qsTr("Keyboard shortcuts")
@@ -1155,45 +1241,58 @@ ApplicationWindow {
                     bottomPadding: 8
                 }
 
-                Repeater {
-                    model: [
-                        { keys: "Space", action: qsTr("Play / pause") },
-                        { keys: "0–9", action: qsTr("Jump to 0%–90% of the edit") },
-                        { keys: "← / →", action: qsTr("Move playhead 1s") },
-                        { keys: "Shift ← / →", action: qsTr("Move playhead 5s") },
-                        { keys: "Alt ← / →", action: qsTr("One frame; hold to move 0.2s") },
-                        { keys: "[ / ]", action: qsTr("Previous / next clip edge") },
-                        { keys: "S", action: qsTr("Split the clip at the playhead") },
-                        { keys: "X", action: qsTr("Remove the clip") },
-                        { keys: "Alt [ / ]", action: qsTr("Move the clip earlier / later") },
-                        { keys: "Ctrl Space", action: qsTr("Clip start to playhead") },
-                        { keys: "Ctrl Shift Space", action: qsTr("Clip end to playhead") },
-                        { keys: "Ctrl Z", action: qsTr("Undo (Ctrl Shift Z redo)") },
-                        { keys: "Z", action: qsTr("Zoom to the clip") },
-                        { keys: "F", action: qsTr("Save the playhead frame as a PNG") },
-                        { keys: "Ctrl O", action: qsTr("Open a video") },
-                        { keys: "Ctrl Shift O", action: qsTr("Add a video after this clip") },
-                        { keys: "Ctrl S", action: qsTr("Export") },
-                        { keys: "Ctrl Alt O", action: qsTr("Open Project…") },
-                        { keys: "Ctrl Shift S", action: qsTr("Save Project") },
-                        { keys: "Ctrl Alt Shift S", action: qsTr("Save Project As…") },
-                        { keys: "Q", action: qsTr("Quit") },
-                        { keys: "?", action: qsTr("Show these shortcuts") }
-                    ]
-                    delegate: Row {
-                        spacing: 18
-                        Label {
-                            width: 110
-                            horizontalAlignment: Text.AlignRight
-                            text: modelData.keys
-                            color: win.accent
-                            font.pixelSize: 13
-                            font.family: "monospace"
-                        }
-                        Label {
-                            text: modelData.action
-                            color: "#d6d6da"
-                            font.pixelSize: 13
+                Grid {
+                    id: helpGrid
+                    width: helpColumn.width
+                    columns: 2
+                    columnSpacing: 16
+                    rowSpacing: 5
+                    Repeater {
+                        model: [
+                            { keys: "Space", action: qsTr("Play / pause") },
+                            { keys: "0–9", action: qsTr("Jump to 0%–90% of the edit") },
+                            { keys: "← / →", action: qsTr("Move playhead 1s") },
+                            { keys: "Shift ← / →", action: qsTr("Move playhead 5s") },
+                            { keys: "Alt ← / →", action: qsTr("One frame; hold to move 0.2s") },
+                            { keys: "[ / ]", action: qsTr("Previous / next clip edge") },
+                            { keys: "S", action: qsTr("Split the clip at the playhead") },
+                            { keys: "X", action: qsTr("Cut the clip or selection") },
+                            { keys: "D", action: qsTr("Remove the clip") },
+                            { keys: "V / Shift V", action: qsTr("Paste after / before") },
+                            { keys: "Ctrl/Shift click", action: qsTr("Select clips (Esc clears)") },
+                            { keys: "Alt [ / ]", action: qsTr("Move the clip earlier / later") },
+                            { keys: "Ctrl Space", action: qsTr("Clip start to playhead") },
+                            { keys: "Ctrl Shift Space", action: qsTr("Clip end to playhead") },
+                            { keys: "Ctrl Z", action: qsTr("Undo (Ctrl Shift Z redo)") },
+                            { keys: "Z", action: qsTr("Zoom to the clip") },
+                            { keys: "F", action: qsTr("Save the playhead frame as a PNG") },
+                            { keys: "Ctrl O", action: qsTr("Open a video") },
+                            { keys: "Ctrl Shift O", action: qsTr("Add a video after this clip") },
+                            { keys: "Ctrl S", action: qsTr("Export") },
+                            { keys: "Ctrl Alt O", action: qsTr("Open Project…") },
+                            { keys: "Ctrl Shift S", action: qsTr("Save Project") },
+                            { keys: "Ctrl Alt Shift S", action: qsTr("Save Project As…") },
+                            { keys: "Q", action: qsTr("Quit") },
+                            { keys: "?", action: qsTr("Show these shortcuts") }
+                        ]
+                        delegate: Row {
+                            width: (helpGrid.width - helpGrid.columnSpacing) / 2
+                            spacing: 8
+                            Label {
+                                width: 108
+                                horizontalAlignment: Text.AlignRight
+                                text: modelData.keys
+                                color: win.accent
+                                font.pixelSize: 13
+                                font.family: "monospace"
+                            }
+                            Label {
+                                width: parent.width - 108 - parent.spacing
+                                wrapMode: Text.Wrap
+                                text: modelData.action
+                                color: "#d6d6da"
+                                font.pixelSize: 13
+                            }
                         }
                     }
                 }
@@ -1294,6 +1393,7 @@ ApplicationWindow {
                 win.seekTo(to);
         }
         function onInfoChanged() {
+            win.editPositionPending = false;
             win.finishDragPreview(false)
             win.noticeText = "";
             noticeTimer.stop();

@@ -158,6 +158,7 @@ Backend::~Backend() {
 }
 
 bool Backend::fileDialogOpen() const { return m_filePicker->pending(); }
+bool Backend::filePickerActive() const { return m_filePicker->active(); }
 
 void Backend::copyExportPath(const QString &path) {
     if (auto *clipboard = QGuiApplication::clipboard())
@@ -227,12 +228,15 @@ bool Backend::isVideoPath(const QString &path) const {
     return false;
 }
 
-QVariantList Backend::videoList() const {
+void Backend::refreshVideoList() {
+    // Shared by playback and all filmstrips. URL/thumbnail keys change only
+    // when replacing or adding sources, not on every timeline read.
     QVariantList result;
+    result.reserve(m_videos.size());
     for (const Video &video : m_videos)
         result.append(QVariantMap{{QStringLiteral("url"), video.url},
                                   {QStringLiteral("thumbKey"), video.thumbKey}});
-    return result;
+    m_videoList = std::move(result);
 }
 
 bool Backend::checkedPath(const QUrl &url, QString *path) {
@@ -292,6 +296,7 @@ void Backend::applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &i
 
         if (!pending.adding || m_videos.isEmpty()) {
             m_videos = {video};
+            refreshVideoList();
             m_projectUrl = QUrl();
             m_savedClips = video.info.duration > 0 ? edit::Clips{{0, 0.0, video.info.duration}} : edit::Clips{};
             m_timeline.reset(video.info.duration);
@@ -302,6 +307,7 @@ void Backend::applyProbe(const PendingVideo &pending, const ffmpeg::VideoInfo &i
             // member landed on, so retarget the rest of the batch at it.
             const int inserted = m_timeline.clipAt(pending.addAt) + 1;
             m_videos.append(video);
+            refreshVideoList();
             emit videosChanged();
             m_timeline.addSource(video.info.duration, pending.addAt);
             if (pending.chain) {
@@ -431,6 +437,7 @@ bool Backend::loadProject(const QUrl &url) {
                         videos[i].thumbKey = key;
                     }
                     guard->m_videos = videos;
+                    guard->refreshVideoList();
                     guard->m_projectUrl = QUrl::fromLocalFile(resolvedPath);
                     guard->m_savedClips = project.clips;
                     guard->m_timeline.restore(durations, project.clips);

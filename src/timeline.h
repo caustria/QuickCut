@@ -16,6 +16,8 @@ class Timeline : public QObject {
     Q_PROPERTY(double duration READ duration NOTIFY changed)
     // Each video's length, by source index.
     Q_PROPERTY(QList<double> sourceDurations READ sourceDurations NOTIFY changed)
+    Q_PROPERTY(QList<int> selection READ selection NOTIFY selectionChanged)
+    Q_PROPERTY(int clipboardCount READ clipboardCount NOTIFY clipboardChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     // Cut, added to, or reordered, and not exported as it stands.
@@ -64,6 +66,18 @@ public:
     Q_INVOKABLE void moveEdge(int index, bool start, double sourceTime);
     // Moves the start or end of the clip under t to t.
     Q_INVOKABLE void trimTo(double t, bool start);
+    // Session-only selection and cut clipboard; neither is undo state.
+    QList<int> selection() const { return m_selection; }
+    int clipboardCount() const { return m_clipboard.size(); }
+    Q_INVOKABLE void toggleSelected(int index, int implicitIndex);
+    Q_INVOKABLE void selectRange(int index, int implicitIndex);
+    Q_INVOKABLE void clearSelection();
+    void setSelection(QList<int> indices);
+    Q_INVOKABLE QList<int> targetsAt(double t) const;
+    Q_INVOKABLE bool cutClips(const QList<int> &indices);
+    Q_INVOKABLE bool removeClips(const QList<int> &indices);
+    // Returns the first inserted clip, or -1 when nothing was pasted.
+    Q_INVOKABLE int paste(double t, bool before);
     Q_INVOKABLE void removeClip(int index);
     Q_INVOKABLE void removeAt(double t);
     // Moves clip from to position to, shifting the clips in between.
@@ -76,10 +90,17 @@ public:
 
 signals:
     void changed();
+    void selectionChanged();
+    void clipboardChanged();
 
 private:
     void apply(const edit::Clips &next);
     void notifyClipsChanged();
+    bool validIndex(int index) const { return index >= 0 && index < m_clips.size(); }
+    QList<int> validIndices(QList<int> indices) const;
+    void updateSelection(QList<int> indices);
+    bool removeTargets(const QList<int> &indices, bool cut);
+    void clearClipboard();
     // Multiple bindings and drag handlers can ask for these same maps after
     // a single edit. QVariantList copies share their storage.
     mutable QVariantList m_cachedClipList;
@@ -88,6 +109,9 @@ private:
     QList<double> m_sourceDurations;
     edit::Clips m_clips;
     edit::Clips m_exported;
+    edit::Clips m_clipboard;
+    QList<int> m_selection;
+    int m_anchor = -1;
     QList<edit::Clips> m_undo;
     QList<edit::Clips> m_redo;
     bool m_gesture = false;

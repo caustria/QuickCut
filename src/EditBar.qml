@@ -7,7 +7,8 @@ import "Format.js" as Format
 // clip into its source, double-click a clip to split it, double-click the
 // line between two pieces of the same stretch to join them, hold a clip to
 // move it, and click a clip's × to remove it. "t" is seconds along the sequence;
-// a clip's in and out are seconds in its source.
+// a clip's in and out are seconds in its source. Ctrl+click toggles a clip;
+// Shift+click selects a range.
 Item {
     id: root
     implicitHeight: 76
@@ -23,6 +24,28 @@ Item {
     readonly property var clips: timeline.clips
     readonly property real durationSec: timeline.duration
     property real playheadSec: 0
+    // clips is an explicit dependency: reorder/trim may leave duration unchanged.
+    readonly property int currentClip: clips.length ? timeline.clipAt(playheadSec) : -1
+    readonly property bool showTarget: clips.length > 1 && area.mode === EditBar.Idle
+    property int paintedCurrentClip: -1
+    onCurrentClipChanged: {
+        // Only the two affected delegates should update their frames when
+        // playback crosses a cut, even in an edit with hundreds of clips.
+        if (!clipRepeater) return;
+        const previous = clipRepeater.itemAt(paintedCurrentClip);
+        const next = clipRepeater.itemAt(currentClip);
+        if (previous) previous.underPlayhead = false;
+        if (next) next.underPlayhead = true;
+        paintedCurrentClip = currentClip;
+    }
+    readonly property var selectedClips: timeline.selection
+    readonly property bool hasSelection: selectedClips.length > 0
+    readonly property var selectedMap: {
+        const map = {};
+        for (const i of selectedClips)
+            map[i] = true;
+        return map;
+    }
     property color accent: "#FFD60A"
     property color accentForeground: "black"
     property bool zoomed: false
@@ -66,6 +89,11 @@ Item {
         if (zoomed && !layout.some(at => at.end > viewStartSec && at.start < viewEndSec)) zoomed = false
     }
     onLayoutChanged: if (!trimming) settleView()
+    function revealClips(first, last) {
+        if (zoomed && layout[first] && layout[last]
+                && (layout[first].start < viewStartSec || layout[last].end > viewEndSec))
+            zoomed = false;
+    }
     // Something is being dragged, so playback must not move the playhead.
     readonly property bool interacting: area.mode !== EditBar.Idle
     readonly property bool trimming: area.mode === EditBar.Trim
@@ -190,7 +218,7 @@ Item {
     // Track seconds where sequence time t is shown, and back. Off any clip,
     // a track time goes to the start of the next clip, or the end of the edit.
     function trackTime(t) {
-        var i = timeline.clipAt(t), clip = clips[i], at = layout[i]
+        var i = t === playheadSec ? currentClip : timeline.clipAt(t), clip = clips[i], at = layout[i]
         return clip && at ? at.start + Math.max(0, Math.min(t - clip.start, clip.end - clip.start)) : 0
     }
     function sequenceTime(track) {
@@ -294,7 +322,12 @@ Item {
             }
         }
         Repeater {
+            id: clipRepeater
             model: root.clips.length
+            onItemAdded: (index, item) => {
+                item.underPlayhead = index === root.currentClip;
+                root.paintedCurrentClip = root.currentClip;
+            }
             Item {
                 id: clipItem
                 objectName: "clip"
@@ -302,6 +335,10 @@ Item {
                 // Briefly past the end while the clip count changes.
                 readonly property var at: root.positions[index] || { start: 0, end: 0, origin: 0, source: 0 }
                 readonly property bool hovered: area.clipHovered === index
+                readonly property bool selected: root.hasSelection && root.selectedMap[index] === true
+                property bool underPlayhead: false
+                readonly property bool targeted: root.hasSelection ? selected : underPlayhead
+                readonly property real frameOpacity: !root.showTarget || targeted ? 1 : 0.45
                 readonly property bool moving: area.mode === EditBar.Move && area.clipIndex === index
                 // Whole pixels, so handles meet the filmstrip without an antialiased seam.
                 x: Math.round(root.xForTime(at.start)); width: Math.max(4, Math.round(root.xForTime(at.end)) - x)
@@ -319,9 +356,18 @@ Item {
                     anchors.fill: parent
                     radius: root.frameRadius; color: "transparent"
                     border.color: root.accent; border.width: root.frameW
+                    opacity: clipItem.frameOpacity
                 }
-                Handle { leading: true }
-                Handle { leading: false }
+                Handle { leading: true; opacity: clipItem.frameOpacity }
+                Handle { leading: false; opacity: clipItem.frameOpacity }
+                Rectangle {
+                    visible: root.showTarget && clipItem.selected && width > 0
+                    anchors.bottom: parent.bottom; anchors.bottomMargin: root.frameW
+                    anchors.left: parent.left; anchors.leftMargin: root.handleW
+                    anchors.right: parent.right; anchors.rightMargin: root.handleW
+                    height: 3
+                    color: root.accent
+                }
                 // Remove this clip. Only offered when another clip would remain.
                 Rectangle {
                     id: remove
@@ -353,7 +399,7 @@ Item {
                 }
                 var px = root.xForTime(root.trackTime(root.playheadSec)) - 1
                 // Read before the clip list catches up with an edit, it can be missing.
-                var at = root.layout[root.timeline.clipAt(root.playheadSec)]
+                var at = root.layout[root.currentClip]
                 if (at) {
                     var from = Math.round(root.xForTime(at.start)) + root.handleW
                     var to = Math.round(root.xForTime(at.end)) - root.handleW - width
@@ -510,6 +556,16 @@ Item {
         }
         onPressed: mouse => {
             if (root.durationSec <= 0) return
+            const mods = mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)
+            if (mods) {
+                const hit = hitTest(mouse.x)
+                if (hit.clip >= 0) {
+                    if (mods & Qt.ShiftModifier) root.timeline.selectRange(hit.clip, root.currentClip)
+                    else root.timeline.toggleSelected(hit.clip, root.currentClip)
+                }
+                return
+            }
+            root.timeline.clearSelection()
             if (removeHovered) { mode = EditBar.Remove; return }
             var hit = hitTest(mouse.x)
             clipIndex = hit.clip
@@ -557,13 +613,14 @@ Item {
         }
         onCanceled: {
             hold.stop()
-            root.scrubFinished(false)
+            if (mode !== EditBar.Idle) root.scrubFinished(false)
             if (mode === EditBar.Trim) { root.timeline.endGesture(); root.settleView() }
             mode = EditBar.Idle; clipIndex = -1
             if (containsMouse) hover(mouseX, mouseY)
             else unhover()
         }
         onDoubleClicked: mouse => {
+            if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) return
             if (overRemoveButton(mouse.x, mouse.y)) return
             var hit = hitTest(mouse.x)
             if (hit.split < 0 && !(hit.clip >= 0 && !hit.handle)) return

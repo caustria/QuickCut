@@ -13,6 +13,7 @@ public:
     explicit PortalFilePicker(QObject *parent = nullptr);
     ~PortalFilePicker() override;
 
+    bool active() const override { return m_pendingAction != Action::None; }
     void openVideo() override;
     void openProject() override;
     void saveProject(const QUrl &suggestedUrl) override;
