@@ -99,7 +99,10 @@ Item {
             && (left ? clip.in > neighbor.out - 0.001 : neighbor.in > clip.out - 0.001)
         const limit = adjacent ? (left ? neighbor.out : neighbor.in)
             : (left ? 0 : timeline.sourceDurations[clip.source])
-        const reveal = Math.max(0, left ? clip.in - limit : limit - clip.out)
+        // A split joined within the edit's 1 ms tolerance is effectively
+        // contiguous. Do not replace its filmstrip for a sub-ms gap.
+        const gap = left ? clip.in - limit : limit - clip.out
+        const reveal = gap > 0.001 ? gap : 0
         const edge = left ? layout[index].start : layout[index].end
         const stagedEdge = edge + (left ? reveal : 0)
         const firstShift = index + (left ? 0 : 1)
@@ -120,7 +123,10 @@ Item {
             frozen: frozen,
             start: reveal > 0 ? stagedEdge - anchorX / scale : windowStart,
             len: reveal > 0 ? width / scale : windowLen,
-            offset: anchorX - pointerX,
+            anchorX: anchorX,
+            pressedSourceEdge: left ? clip.in : clip.out,
+            outwardGain: reveal > 0 ? Math.max(1, reveal * scale
+                / Math.max(0.001, left ? pointerX - 1 : width - 1 - pointerX)) : 1,
             limit: limit,
             run: reveal > 0 ? { source: clip.source, origin: origin,
                 from: origin + from, minTime: from,
@@ -145,13 +151,16 @@ Item {
     readonly property bool trimming: area.mode === EditBar.Trim
     readonly property bool canRestoreStagedEdge: trimming && !!area.staged && !!area.staged.run
     readonly property bool restoringLeftEdge: area.leftEdge
+    readonly property bool showRestoreHint: canRestoreStagedEdge && area.trimOutwardGain > 1
     function restoreStagedEdge() {
         if (!canRestoreStagedEdge) return
         area.trimToSourceTime(area.staged.limit)
         // Re-anchor the gesture to the restored edge. A vertical pointer
         // slip must not undo the keyboard action or jump on the next move.
         area.trimPointerX = area.mouseX
-        area.trimOffset = xForTime(area.frozen[area.clipIndex].origin + area.activeTime) - area.mouseX
+        area.trimAnchorPointerX = area.mouseX
+        area.trimAnchorX = xForTime(area.frozen[area.clipIndex].origin + area.activeTime)
+        area.trimOutwardGain = 1
     }
 
     readonly property real handleW: 14
@@ -191,15 +200,21 @@ Item {
     readonly property int thumbHeight: 140
     readonly property var noFilm: ({ video: null, originX: 0, first: 0, count: 0, step: 1, px: 0 })
 
-    function filmOf(source, origin, from, to) {
+    function filmOf(source, origin, from, to, inRangeFirst = false) {
         var view = viewport
+        const firstInRange = from
+        const firstGrid = Math.ceil(from / view.step) * view.step
+        // Reuse the next grid sample in the first slot, provided that
+        // sample is still kept. Very short clips need their exact in-point.
+        const minTime = inRangeFirst ? (firstGrid < to ? firstGrid : firstInRange) : -Infinity
         from = Math.max(from, view.start - origin)
         to = Math.min(to, view.end - origin)
         if (to <= from) return noFilm
         var first = Math.floor(from / view.step)
         return {
             video: backend.videos[source], originX: (origin - view.start) * view.px,
-            first: first, count: Math.ceil(to / view.step) - first, step: view.step, px: view.px
+            first: first, count: Math.ceil(to / view.step) - first, step: view.step, px: view.px,
+            minTime: minTime
         }
     }
 
@@ -361,7 +376,7 @@ Item {
                 source: {
                     var state = filmItem.film
                     return state.video && index < state.count
-                        ? "image://thumbs/" + state.video.thumbKey + "/" + Math.round(Math.max(time, filmItem.minTime) * 1000)
+                        ? "image://thumbs/" + state.video.thumbKey + "/" + Math.round(Math.max(time, filmItem.film.minTime ?? -Infinity, filmItem.minTime) * 1000)
                         : ""
                 }
             }
@@ -444,11 +459,10 @@ Item {
                     width: Math.max(0, Math.max(4, endPx - startPx) - 2 * root.frameW)
                     height: root.height - 2 * root.frameW
                     clip: true
-                    minTime: root.compact ? clipItem.filmAt.start - clipItem.filmAt.origin : -Infinity
-                    film: (root.compact && !(root.canRestoreStagedEdge && area.clipIndex === clipItem.index))
-                        || area.mode === EditBar.Move
+                    film: (!root.compact || width > 0) && ((root.compact && !(root.canRestoreStagedEdge && area.clipIndex === clipItem.index))
+                        || area.mode === EditBar.Move)
                         ? root.filmOf(clipItem.filmAt.source, clipItem.filmAt.origin,
-                            clipItem.filmAt.start - clipItem.filmAt.origin, clipItem.filmAt.end - clipItem.filmAt.origin)
+                            clipItem.filmAt.start - clipItem.filmAt.origin, clipItem.filmAt.end - clipItem.filmAt.origin, root.compact)
                         : root.noFilm
                     offsetX: startPx + root.frameW
                 }
@@ -532,7 +546,7 @@ Item {
         Text {
             id: label; anchors.centerIn: parent; color: "white"
             text: parent.dragging ? Format.fmt(area.activeTime)
-                + (root.canRestoreStagedEdge ? " · " + (area.leftEdge ? qsTr("Home: restore all") : qsTr("End: restore all")) : "")
+                + (root.showRestoreHint ? " · " + (area.leftEdge ? qsTr("Home: restore all") : qsTr("End: restore all")) : "")
                 : parent.hint
             font.pixelSize: parent.dragging ? 15 : 12
             font.family: parent.dragging ? "monospace" : Qt.application.font.family
@@ -567,7 +581,9 @@ Item {
         property var staged: null
         property int pressedSplit: -1
         property real trimPointerX: 0
-        property real trimOffset: 0
+        property real trimAnchorPointerX: 0
+        property real trimAnchorX: 0
+        property real trimOutwardGain: 1
         property real dragStartPlayhead: 0
         property real pressX: 0
         property real grabOffset: 0
@@ -632,6 +648,12 @@ Item {
             return best
         }
         function trimToSourceTime(t) {
+            if (staged && !staged.run) {
+                // The sub-ms omitted reveal must not enter its neighbor's
+                // drawing area even at extreme zoom.
+                t = leftEdge ? Math.max(t, staged.pressedSourceEdge)
+                             : Math.min(t, staged.pressedSourceEdge)
+            }
             root.timeline.moveEdge(clipIndex, leftEdge, t)
             activeTime = leftEdge ? root.clips[clipIndex].in : root.clips[clipIndex].out
             root.scrubClip(clipIndex, edgeFrameTime)
@@ -669,7 +691,22 @@ Item {
             // ends to restore footage trimmed off earlier.
             if (staged && mouse.x === trimPointerX) return
             trimPointerX = mouse.x
-            var free = root.windowStart + (mouse.x + trimOffset)
+            let edgeX = mouse.x
+            if (staged) {
+                const delta = mouse.x - trimAnchorPointerX
+                const direction = leftEdge ? -1 : 1
+                const outward = direction * delta > 0
+                // Account for the last addressable pixel on either edge.
+                // If range was compressed, reach the actual model limit
+                // here, even when part of the reveal is outside the zoom.
+                if (outward && staged.run && trimOutwardGain > 1
+                        && (leftEdge ? mouse.x <= 1 : mouse.x >= root.width - 1)) {
+                    trimToSourceTime(staged.limit)
+                    return
+                }
+                edgeX = trimAnchorX + delta * (outward ? trimOutwardGain : 1)
+            }
+            const free = root.windowStart + edgeX
                 / (staged ? root.pxPerSec : Math.max(root.pxPerSec, 0.001))
             trimToSourceTime(snap(free) - frozen[clipIndex].origin)
         }
@@ -694,7 +731,9 @@ Item {
                 pressedSplit = hit.split
                 staged = root.compact ? root.stageTrim(clipIndex, leftEdge, mouse.x) : null
                 trimPointerX = mouse.x
-                trimOffset = staged ? staged.offset : 0
+                trimAnchorPointerX = mouse.x
+                trimAnchorX = staged ? staged.anchorX : mouse.x
+                trimOutwardGain = staged ? staged.outwardGain : 1
                 frozen = staged ? staged.frozen : root.layout
                 dragStartPlayhead = root.trackTimeOn(root.playheadSec, frozen)
                 activeTime = leftEdge ? root.clips[clipIndex].in : root.clips[clipIndex].out

@@ -1288,6 +1288,7 @@ ApplicationWindow {
                             { keys: "Ctrl Z", action: qsTr("Undo (Ctrl Shift Z redo)") },
                             { keys: "Z", action: qsTr("Zoom to the clip") },
                             { keys: "C", action: qsTr("Compact timeline") },
+                            { keys: "Home / End", action: qsTr("Restore all while trimming in compact view") },
                             { keys: "F", action: qsTr("Save the playhead frame as a PNG") },
                             { keys: "Ctrl O", action: qsTr("Open a video") },
                             { keys: "Ctrl Shift O", action: qsTr("Add a video after this clip") },

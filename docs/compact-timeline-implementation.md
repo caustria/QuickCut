@@ -1,17 +1,18 @@
 # Compact timeline implementation notes
 
-This is the implementation companion to `docs/compact-timeline-plan.md` on
-the planning branch. Footage remains the default; **C** switches views and
+This accompanies the [implemented compact timeline plan](compact-timeline-plan.md).
+Footage remains the default; **C** switches views and
 resets zoom, without writing a preference or editing the project.
 
 - The staged handle reveals its reachable source range on press. A true split
   does not bump or reload its existing filmstrip.
-- Dragging still moves the staged edge one for one. For an outer handle near a
-  screen edge, the offset may put part of the reveal beyond the physical
-  pointer range. While holding that handle, use **Home** on the left or
-  **End** on the right to restore all reachable footage on that side. The
-  hint shows the applicable key. The pointer is then re-anchored, so continued
-  dragging adjusts from the restored edge instead of jumping back.
+- A drag uses normal one-to-one motion where the pointer has enough room. If
+  the full reveal would be out of reach, motion outward from the initial grab
+  is scaled so the bar edge reaches the clip's full restore limit. Motion
+  inward from the grab still uses the normal scale.
+- While holding a staged handle, **Home** on the left or **End** on the right
+  restores all reachable footage on that side. Continued dragging adjusts from
+  that restored edge.
 - Release closes the staging and keeps the usual one-gesture undo. The first
   version has no transition animation and does not add cut markers or change
   playback, export, or the project format.

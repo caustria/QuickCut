@@ -3444,6 +3444,7 @@ void BackendTests::qmlCompactHandleBumpsOutOnPress() {
         QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, p);
         QVERIFY(bar->property("trimming").toBool());
         QCOMPARE(bar->property("pxPerSec").toDouble(), scale);
+        QVERIFY(!bar->property("showRestoreHint").toBool());
         QCOMPARE(clipPlace(bar, 0), qMakePair(0.0, 8.0));
         QCOMPARE(clipPlace(bar, 1), qMakePair(12.0, 20.0));
         QCOMPARE(pixels(left ? 12.0 : 8.0), boundary);
@@ -3528,8 +3529,11 @@ void BackendTests::qmlCompactEdgeHandleMakesRoom() {
     QTest::keyClick(window, Qt::Key_End);
     QCOMPARE(backend.timeline.clips(), original);
     for (bool left : {true, false}) {
+        backend.timeline.setClip(0, 25.0, 35.0);
         const auto before = backend.timeline.clips();
-        const QPoint p = bar->mapToScene(QPointF(left ? 6 : bar->width() - 6, bar->height() / 2)).toPoint();
+        const double y = bar->height() / 2;
+        const QPoint p = bar->mapToScene(QPointF(left ? 12 : bar->width() - 12, y)).toPoint();
+        const QPoint end = bar->mapToScene(QPointF(left ? 0 : bar->width(), y)).toPoint();
         QTest::mouseMove(window, p);
         QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, p);
         QVERIFY(bar->property("trimming").toBool());
@@ -3539,27 +3543,39 @@ void BackendTests::qmlCompactEdgeHandleMakesRoom() {
         QVERIFY(qAbs(cuts.front()->width() - 0.4 * bar->width()) < 1.1);
         const auto staged = clipPlace(bar, 0);
         const double from = pixels(left ? staged.first : staged.second);
-        const int dx = left ? -30 : 30;
-        QTest::mouseMove(window, p + QPoint(dx, 0));
+        QVERIFY(bar->property("showRestoreHint").toBool());
+        const int inwardDx = left ? 30 : -30;
+        QTest::mouseMove(window, p + QPoint(inwardDx, 0));
         const auto dragged = clipPlace(bar, 0);
-        QVERIFY(qAbs(pixels(left ? dragged.first : dragged.second) - from - dx) < 0.01);
-        const auto afterDrag = backend.timeline.clips();
+        QVERIFY(qAbs(pixels(left ? dragged.first : dragged.second) - from - inwardDx) < 0.01);
+        const auto afterInward = backend.timeline.clips();
         QTest::keyClick(window, left ? Qt::Key_End : Qt::Key_Home);
-        QCOMPARE(backend.timeline.clips(), afterDrag);
-        QTest::keyClick(window, left ? Qt::Key_Home : Qt::Key_End);
+        QCOMPARE(backend.timeline.clips(), afterInward);
         const double limit = left ? 0.0 : 60.0;
-        QCOMPARE(left ? backend.timeline.clips()[0].in : backend.timeline.clips()[0].out, limit);
-        const QPoint vertical = p + QPoint(dx, 10);
-        QTest::mouseMove(window, vertical);
-        QCOMPARE(left ? backend.timeline.clips()[0].in : backend.timeline.clips()[0].out, limit);
-        const QPoint inward = vertical - QPoint(dx, 0);
+        const auto sourceEdge = [&]() { return left ? backend.timeline.clips()[0].in : backend.timeline.clips()[0].out; };
+        QTest::mouseMove(window, p + QPoint(left ? -6 : 6, 0));
+        QVERIFY(left ? (sourceEdge() < 25.0 && sourceEdge() > limit)
+                     : (sourceEdge() > 35.0 && sourceEdge() < limit));
+        QTest::mouseMove(window, end);
+        QCOMPARE(sourceEdge(), limit);
+
+        // Keyboard restore from an inland pointer rebases the mapping.
+        QTest::mouseMove(window, p + QPoint(inwardDx, 0));
+        QTest::keyClick(window, left ? Qt::Key_Home : Qt::Key_End);
+        QCOMPARE(sourceEdge(), limit);
+        const QPoint rebase = p + QPoint(inwardDx, 10);
+        QTest::mouseMove(window, rebase);
+        QCOMPARE(sourceEdge(), limit);
+        const QPoint inward = rebase + QPoint(inwardDx, 0);
         QTest::mouseMove(window, inward);
-        const double sourceTime = left ? backend.timeline.clips()[0].in : backend.timeline.clips()[0].out;
-        QVERIFY(qAbs(sourceTime - (limit - dx / bar->property("pxPerSec").toDouble())) < 0.01);
+        QVERIFY(qAbs(sourceEdge() - (limit + inwardDx / bar->property("pxPerSec").toDouble())) < 0.01);
         QTest::keyClick(window, left ? Qt::Key_Home : Qt::Key_End);
         QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, inward);
+        QCOMPARE(sourceEdge(), limit);
         QVERIFY(!bar->property("trimming").toBool());
         QCOMPARE(clipPlace(bar, 0).first, 0.0);
+        backend.timeline.undo();
+        QCOMPARE(backend.timeline.clips(), before);
     }
 }
 
@@ -5586,7 +5602,8 @@ void BackendTests::qmlCompactPressKeepsFramesAndClampsReveal() {
     QVERIFY2(window, qPrintable(mainQmlPath()));
     QQuickItem *bar = harness.editBar();
     backend.timeline.split(10.0);
-    backend.timeline.setClip(0, 2.33, 10.0);
+    backend.timeline.setClip(0, 2.33, 10.0 - 1e-12);
+    QVERIFY(backend.timeline.canJoin(0));
     QTest::keyClick(window, Qt::Key_C);
     QTRY_VERIFY(bar->property("compact").toBool());
     auto point = [bar](double track) {
@@ -5599,6 +5616,10 @@ void BackendTests::qmlCompactPressKeepsFramesAndClampsReveal() {
     QVERIFY(!before.isEmpty());
     QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, p);
     QVERIFY(bar->property("trimming").toBool());
+    QCOMPARE(framesOf(bar), before);
+    QVERIFY(!bar->property("canRestoreStagedEdge").toBool());
+    QTest::mouseMove(window, p + QPoint(30, 0));
+    QCOMPARE(backend.timeline.clips()[0].out, 10.0 - 1e-12);
     QCOMPARE(framesOf(bar), before);
     QTest::mouseMove(window, p - QPoint(30, 0));
     QCOMPARE(framesOf(bar), before);
