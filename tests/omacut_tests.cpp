@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <windows.h>
 #else
+#include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusContext>
 #include <QDBusMessage>
@@ -73,6 +74,9 @@ class FakePortalService : public QObject, protected QDBusContext {
 public:
     int openCalls = 0;
     int closeCalls = 0;
+    int saveCalls = 0;
+    QStringList patterns;
+    QString currentName;
     QString currentPath;
 
     void respondWith(const QString &uri) {
@@ -88,6 +92,40 @@ public:
 public slots:
     QDBusObjectPath OpenFile(const QString &, const QString &, const QVariantMap &options) {
         ++openCalls;
+        return fileRequest(options);
+    }
+
+    QDBusObjectPath SaveFile(const QString &, const QString &, const QVariantMap &options) {
+        ++saveCalls;
+        return fileRequest(options);
+    }
+
+private:
+    QDBusObjectPath fileRequest(const QVariantMap &options) {
+        currentName = options.value(QStringLiteral("current_name")).toString();
+        patterns.clear();
+        const auto filters = options.value(QStringLiteral("filters")).value<QDBusArgument>();
+        if (filters.currentSignature() == QStringLiteral("a(sa(us))")) {
+            filters.beginArray();
+            while (!filters.atEnd()) {
+                filters.beginStructure();
+                QString label;
+                filters >> label;
+                filters.beginArray();
+                while (!filters.atEnd()) {
+                    filters.beginStructure();
+                    uint type;
+                    QString pattern;
+                    filters >> type >> pattern;
+                    filters.endStructure();
+                    if (type == 0)
+                        patterns.append(pattern);
+                }
+                filters.endArray();
+                filters.endStructure();
+            }
+            filters.endArray();
+        }
         const QString token = options.value(QStringLiteral("handle_token")).toString();
         QString sender = message().service().mid(1);
         sender.replace(QLatin1Char('.'), QLatin1Char('_'));
@@ -5192,6 +5230,32 @@ void BackendTests::portalPickerReplacesAnUnansweredRequest() {
         QTRY_COMPARE_WITH_TIMEOUT(portal.openCalls, 3, 5000);
     }
     QTRY_COMPARE_WITH_TIMEOUT(portal.closeCalls, 2, 5000);
+
+    const QStringList expectedProjectPatterns{"*.[qQ][cC][uU][tT]", "*.[oO][mM][aA][cC][uU][tT]"};
+    const auto inputProject = QUrl::fromLocalFile(m_dir.filePath("portal.Open.QCUT"));
+    QVERIFY(backend.saveProject(inputProject));
+    QSignalSpy projectOpened(activePicker, &FilePicker::projectOpenSelected);
+    backend.openProjectDialog();
+    QTRY_COMPARE_WITH_TIMEOUT(portal.openCalls, 4, 5000);
+    QCOMPARE(portal.patterns, expectedProjectPatterns);
+    QVERIFY(portal.currentName.isEmpty());
+    portal.respondWith(inputProject.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(projectOpened.count(), 1);
+    QCOMPARE(projectOpened.first().at(0).toUrl(), inputProject);
+    waitForProbe(backend);
+    QCOMPARE(backend.projectUrl(), inputProject);
+
+    const auto savedProject = QUrl::fromLocalFile(m_dir.filePath("portal.Open.OmaCut"));
+    QSignalSpy projectSaved(activePicker, &FilePicker::projectSaveSelected);
+    backend.saveProjectDialog(true);
+    QTRY_COMPARE_WITH_TIMEOUT(portal.saveCalls, 1, 5000);
+    QCOMPARE(portal.patterns, expectedProjectPatterns);
+    QCOMPARE(portal.currentName, QStringLiteral("portal.Open.qcut"));
+    portal.respondWith(savedProject.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(projectSaved.count(), 1);
+    QCOMPARE(projectSaved.first().at(0).toUrl(), savedProject);
+    QCOMPARE(backend.projectUrl(), savedProject);
+    QVERIFY(QFileInfo::exists(savedProject.toLocalFile()));
 
     QDBusConnection::sessionBus().unregisterObject(
         QStringLiteral("/org/freedesktop/portal/desktop"));

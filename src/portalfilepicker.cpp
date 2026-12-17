@@ -153,8 +153,22 @@ PortalFileFilters mp4Filters() {
 
 PortalFileFilter projectFilter() {
     PortalFileFilter result{QCoreApplication::translate("PortalFilePicker", "QuickCut project"), {}};
-    for (const auto &pattern : projectfile::projectNamePatterns())
-        result.rules.append({0, pattern});
+    // Portal globs match case-sensitively even on desktop environments that
+    // display these as native filters. Match the same suffixes as the loader.
+    for (const auto &pattern : projectfile::projectNamePatterns()) {
+        QString insensitive;
+        for (const auto c : pattern) {
+            if (c.isLetter()) {
+                insensitive += '[';
+                insensitive += c.toLower();
+                insensitive += c.toUpper();
+                insensitive += ']';
+            } else {
+                insensitive += c;
+            }
+        }
+        result.rules.append({0, insensitive});
+    }
     return result;
 }
 
