@@ -5,11 +5,11 @@ play from them, in order. Nothing about it needs the app, so a coding agent
 (Claude Code, Codex, Cursor, or a script you wrote) can write one before you
 ever open QuickCut. Tell the agent what you want, for example "put the intro
 first, drop the false starts, keep each answer under a minute", and it writes
-an `.omacut` file. Open that file, and your footage is already in order and
+a `.qcut` file. Open that file, and your footage is already in order and
 roughly cut. You do the fine trimming by hand, then export.
 
 ```
-your footage  ──>  agent writes edit.omacut  ──>  quickcut edit.omacut  ──>  trim, Ctrl+S
+your footage  ──>  agent writes edit.qcut  ──>  quickcut edit.qcut  ──>  trim, Ctrl+S
 ```
 
 The file stores references and timestamps only. The agent never touches or
@@ -24,8 +24,8 @@ re-encodes your footage, and it can't damage it.
 2. **Ask the agent for the edit.** Point it at this page and the folder, and
    describe what to keep, what to drop, and the order. The
    [prompt below](#a-prompt-to-start-from) is a good place to start.
-3. **Open it.** Run `quickcut edit.omacut` (on Windows,
-   `quickcut.exe edit.omacut`), or press **Ctrl+Alt+O** in QuickCut and pick
+3. **Open it.** Run `quickcut edit.qcut` (on Windows,
+   `quickcut.exe edit.qcut`), or press **Ctrl+Alt+O** in QuickCut and pick
    the file.
 4. **Finish it by hand.** Trim, split, reorder and remove clips as usual. Then
    **Ctrl+Shift+S** saves your changes back into the same file, and
@@ -60,7 +60,7 @@ the b-roll, then seconds 95.2–140.75 of the interview.
 
 | Field | Meaning |
 | --- | --- |
-| `format` | Always the string `"omacut"`. |
+| `format` | Always the string `"omacut"`, even in a `.qcut` file. |
 | `version` | Always the number `1`. |
 | `sources` | Paths to the videos, one entry per file. |
 | `clips` | The edit, in playback order. Each clip plays one range of one source. |
@@ -88,7 +88,7 @@ If any rule fails, QuickCut shows an error and keeps whatever you had open.
 - **Absolute paths** work too, but only on the system they were written for:
   `/home/me/a.mp4` on Linux, `C:/Users/me/a.mp4` on Windows. Network paths
   like `//server/share` aren't accepted.
-- The file must have the `.omacut` extension and be under 4 MB.
+- Write the project as `.qcut` and keep it under 4 MB. Older `.omacut` files still open and save in place, with the same JSON. QuickCut 0.2.0 and earlier only recognize the older extension by name.
 
 When QuickCut saves the file, it changes the paths of videos inside the
 project folder to relative ones. It doesn't store the playhead, zoom,
@@ -140,7 +140,7 @@ Write a QuickCut project file for the videos in this folder. The format is
 documented at https://github.com/caustria/QuickCut/blob/master/docs/agent-projects.md.
 Follow it exactly:
 
-- Save the result as edit.omacut in this folder, as JSON with "format":
+- Save the result as edit.qcut in this folder, as JSON with "format":
   "omacut", "version": 1, "sources" and "clips".
 - Use relative paths with forward slashes for the sources, and list only the
   videos the clips use.

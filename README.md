@@ -16,7 +16,7 @@ Built using **Qt Quick (QML)** UI with the Material style — the same Qt stack 
 > **Your footage can be in order and pre-cut before you open QuickCut.** A project file is plain JSON: which videos to use, and which seconds of each to play, in order. A coding agent like Claude Code or Codex can write one from your instructions ("intro first, drop the false starts, keep each answer under a minute"). It can also work from what's said in the footage, using a transcript with timestamps. Then you open it and only do the fine trimming.
 
 ```bash
-quickcut edit.omacut     # quickcut.exe edit.omacut on Windows
+quickcut edit.qcut     # quickcut.exe edit.qcut on Windows
 ```
 
 ```json
@@ -32,19 +32,21 @@ quickcut edit.omacut     # quickcut.exe edit.omacut on Windows
 }
 ```
 
-The agent only writes timestamps; it never touches or re-encodes your videos. When you save with **Ctrl+Shift+S**, QuickCut writes the same format, so the agent can pick up your changes and keep going. The **[agent guide](docs/agent-projects.md)** has the full format, the rules QuickCut checks, ffprobe and ffmpeg commands for finding cut points, and a prompt you can paste into your agent.
+The project field `format` is always `"omacut"`, even in a `.qcut` file. The agent only writes timestamps; it never touches or re-encodes your videos. When you save with **Ctrl+Shift+S**, QuickCut writes the same format, so the agent can pick up your changes and keep going. The **[agent guide](docs/agent-projects.md)** has the full format, the rules QuickCut checks, ffprobe and ffmpeg commands for finding cut points, and a prompt you can paste into your agent.
 
 ## Project files (this fork)
 
-Use **Ctrl+Shift+S** to save an editable `.omacut` file. Use **Ctrl+Alt+O** to reopen it, or pass it on the command line (`quickcut edit.omacut`). **Ctrl+Alt+Shift+S** (Save Project As) makes a separate project file. **Ctrl+S** still exports an MP4, just like upstream. Once a project has been saved or opened, exporting does not clear its unsaved-changes warning.
+Use **Ctrl+Shift+S** to save an editable `.qcut` file. Use **Ctrl+Alt+O** to reopen it, or pass it on the command line (`quickcut edit.qcut`). **Ctrl+Alt+Shift+S** (Save Project As) lets you save a separate copy and suggests a `.qcut` name. **Ctrl+S** still exports an MP4, just like upstream. Once a project has been saved or opened, exporting does not clear its unsaved-changes warning.
 
-QuickCut keeps the existing .omacut format and can open projects from earlier builds of this fork. The project stores your ordered cuts and paths to the original videos; it does not copy the footage. Keep the media alongside the project (or in a subfolder) if you want to move them together. If a source is missing or a project can’t be read, the existing edit stays open. The first cut opens at its in-point. Undo history is local to the session.
+QuickCut also opens older `.omacut` projects and saves them in place without renaming. Both extensions store the same JSON. QuickCut 0.2.0 and earlier don't recognize `.qcut` by name, so update both machines before switching or type the old extension in Save Project As.
+
+The project stores your ordered cuts and paths to the original videos; it does not copy the footage. Keep the media alongside the project (or in a subfolder) if you want to move them together. If a source is missing or a project can’t be read, the existing edit stays open. The first cut opens at its in-point. Undo history is local to the session.
 
 See [REVIEW.md](REVIEW.md) for scope, build instructions, and the review checklist.
 
 ## Editing
 
-The timeline shows your clips in the order they play, each framed with a handle at both ends over its own filmstrip. Clips sit over their own footage, so what you cut stays on the timeline, dimmed, between them, and nothing moves when you trim: dragging a handle back over the dimmed footage restores it. Playback and export skip whatever isn't in a clip. The timeline only changes scale when you zoom, or add, remove or reorder clips.
+The timeline shows your clips in the order they play, each framed with a handle at both ends over its own filmstrip. In the default footage view, trimmed footage stays dimmed between clips. Drag a handle back over that footage to restore it without shifting other clips. In compact view (**C**), the kept clips sit together until you press a trim handle to reveal reachable footage. Releasing the handle closes the gaps again. Both views play and export only the kept clips.
 
 - **Double-click a clip** to split it there.
 - **Drag a handle** to trim that clip. A trimmed clip can grow back into its video, up to either end.
@@ -140,10 +142,10 @@ portal. The same keyboard shortcuts apply.
 
 ## Editing one project on Windows and Linux
 
-Put the `.omacut` file at the **root of the shared project folder** and put all
+Put the `.qcut` file at the **root of the shared project folder** and put all
 source videos beside it or below it (for example, `media/`). QuickCut writes
 relative paths for those sources so both machines can mount the folder anywhere.
-This is still the same version-1 `.omacut` format. Files outside the project
+This is still the same version-1 JSON format. Files outside the project
 folder keep machine-specific absolute paths; move those sources into the shared
 tree before editing, rather than expecting another machine to find them.
 
