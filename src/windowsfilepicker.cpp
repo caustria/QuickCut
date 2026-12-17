@@ -1,5 +1,7 @@
 #include "windowsfilepicker.h"
 
+#include "projectfile.h"
+
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -37,7 +39,7 @@ void WindowsFilePicker::choose(Action action, const QUrl &suggested, int height)
         return;
     const bool save = action == Action::SaveProject || action == Action::Export;
     const bool project = action == Action::OpenProject || action == Action::SaveProject;
-    const QString suffix = project ? QStringLiteral("omacut") : QStringLiteral("mp4");
+    const QString suffix = project ? projectfile::defaultSuffix : QStringLiteral("mp4");
     auto *dialog = new QFileDialog;
     dialog->setAcceptMode(save ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
     dialog->setSupportedSchemes({QStringLiteral("file")});
@@ -46,7 +48,7 @@ void WindowsFilePicker::choose(Action action, const QUrl &suggested, int height)
                          : action == Action::OpenProject ? tr("Open Project")
                          : save ? tr("Save Video File") : tr("Open Video File"));
     if (project)
-        dialog->setNameFilter(tr("QuickCut projects (*.omacut)"));
+        dialog->setNameFilter(tr("QuickCut projects (%1)").arg(projectfile::projectNamePatterns().join(' ')));
     else if (save)
         dialog->setNameFilter(tr("MP4 video (*.mp4)"));
     else
@@ -62,7 +64,7 @@ void WindowsFilePicker::choose(Action action, const QUrl &suggested, int height)
                              ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)
                              : m_lastFolder);
     }
-    connect(dialog, &QDialog::finished, this, [this, dialog, action, height, save, suffix](int result) {
+    connect(dialog, &QDialog::finished, this, [this, dialog, action, height, project, save, suffix](int result) {
         const auto urls = dialog->selectedUrls();
         m_dialog.clear();
         emit pendingChanged();
@@ -72,7 +74,11 @@ void WindowsFilePicker::choose(Action action, const QUrl &suggested, int height)
         const auto url = urls.first();
         // Native confirmation covers the selected path, not a different
         // filename that the backend might generate by replacing a suffix.
-        if (save && QFileInfo(url.toLocalFile()).suffix().compare(suffix, Qt::CaseInsensitive) != 0) {
+        if (project && !projectfile::isProjectPath(url.toLocalFile())) {
+            emit failed(tr("Choose a filename ending in .qcut or .omacut."));
+            return;
+        }
+        if (save && !project && QFileInfo(url.toLocalFile()).suffix().compare(suffix, Qt::CaseInsensitive) != 0) {
             emit failed(tr("Choose a filename ending in .%1.").arg(suffix));
             return;
         }

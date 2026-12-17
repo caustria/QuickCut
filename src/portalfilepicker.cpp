@@ -1,5 +1,7 @@
 #include "portalfilepicker.h"
 
+#include "projectfile.h"
+
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusArgument>
@@ -150,8 +152,24 @@ PortalFileFilters mp4Filters() {
 }
 
 PortalFileFilter projectFilter() {
-    return {QCoreApplication::translate("PortalFilePicker", "QuickCut project"),
-            {{0, QStringLiteral("*.omacut")}}};
+    PortalFileFilter result{QCoreApplication::translate("PortalFilePicker", "QuickCut project"), {}};
+    // Portal globs match case-sensitively even on desktop environments that
+    // display these as native filters. Match the same suffixes as the loader.
+    for (const auto &pattern : projectfile::projectNamePatterns()) {
+        QString insensitive;
+        for (const auto c : pattern) {
+            if (c.isLetter()) {
+                insensitive += '[';
+                insensitive += c.toLower();
+                insensitive += c.toUpper();
+                insensitive += ']';
+            } else {
+                insensitive += c;
+            }
+        }
+        result.rules.append({0, insensitive});
+    }
+    return result;
 }
 
 QString portalToken() {

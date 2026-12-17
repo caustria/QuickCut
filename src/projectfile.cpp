@@ -17,6 +17,20 @@
 
 namespace projectfile {
 namespace {
+const auto compatibilitySuffix = QStringLiteral("omacut");
+}
+
+QStringList projectNamePatterns() {
+    return {"*." + defaultSuffix, "*." + compatibilitySuffix};
+}
+
+bool isProjectPath(const QString &path) {
+    const auto suffix = QFileInfo(path).suffix();
+    return suffix.compare(defaultSuffix, Qt::CaseInsensitive) == 0
+        || suffix.compare(compatibilitySuffix, Qt::CaseInsensitive) == 0;
+}
+
+namespace {
 constexpr qint64 maxBytes = 4 * 1024 * 1024;
 
 bool fail(QString *error, const QString &message) {
