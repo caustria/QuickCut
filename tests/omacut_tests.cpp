@@ -79,11 +79,11 @@ public:
     QString currentName;
     QString currentPath;
 
-    void respondWith(const QString &uri, uint response = 0) {
+    void respondWith(const QString &uri, uint response = 0, const QString &path = {}) {
         QVariantMap results;
         results.insert(QStringLiteral("uris"), QStringList{uri});
         QDBusMessage msg = QDBusMessage::createSignal(
-            currentPath, QStringLiteral("org.freedesktop.portal.Request"),
+            path.isEmpty() ? currentPath : path, QStringLiteral("org.freedesktop.portal.Request"),
             QStringLiteral("Response"));
         msg << response << results;
         QDBusConnection::sessionBus().send(msg);
@@ -5562,34 +5562,57 @@ void BackendTests::portalPickerReplacesAnUnansweredRequest() {
         QFile sentinel(existingSuffix.toLocalFile());
         return sentinel.open(QIODevice::ReadOnly) ? sentinel.readAll() : QByteArray();
     };
+    QList<bool> pendingStates;
+    connect(activePicker, &FilePicker::pendingChanged, &backend, [&] {
+        pendingStates.append(backend.filePickerActive());
+    });
     backend.saveProjectDialog(true);
     QTRY_COMPARE(portal.saveCalls, 2);
     portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
     QTRY_COMPARE(portal.saveCalls, 3);
     QCOMPARE(portal.currentName, existingSuffix.fileName());
+    QCOMPARE(pendingStates, (QList<bool>{true}));
     QCOMPARE(projectSaved.count(), 1);
     QVERIFY(!QFileInfo::exists(noSuffix.toLocalFile()));
     QCOMPARE(readTarget(), QByteArray("keep"));
     portal.respondWith(QString(), 1); // cancel the second dialog
     QTRY_VERIFY(!backend.filePickerActive());
+    QCOMPARE(pendingStates, (QList<bool>{true, false}));
     QCOMPARE(readTarget(), QByteArray("keep"));
     QCOMPARE(backend.projectUrl(), savedProject);
     QVERIFY(backend.projectDirty());
 
+    // Replacing the confirmation closes its request but does not unlock the
+    // editor until the replacement finishes. Its eventual reply is ignored.
+    pendingStates.clear();
     backend.saveProjectDialog(true);
     QTRY_COMPARE(portal.saveCalls, 4);
     portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
     QTRY_COMPARE(portal.saveCalls, 5);
+    const QString supersededConfirmation = portal.currentPath;
+    backend.saveProjectDialog(true);
+    QTRY_COMPARE(portal.saveCalls, 6);
+    QTRY_COMPARE(portal.closeCalls, 3);
+    portal.respondWith(existingSuffix.toString(QUrl::FullyEncoded), 0, supersededConfirmation);
+    QTest::qWait(30);
+    QCOMPARE(pendingStates, (QList<bool>{true}));
+    QCOMPARE(projectSaved.count(), 1);
+    QCOMPARE(readTarget(), QByteArray("keep"));
+
+    portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
+    QTRY_COMPARE(portal.saveCalls, 7);
+    QCOMPARE(pendingStates, (QList<bool>{true}));
     portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
     QTRY_COMPARE(projectErrors.count(), 2);
-    QCOMPARE(portal.saveCalls, 5); // no third dialog
+    QCOMPARE(portal.saveCalls, 7); // no third dialog
+    QCOMPARE(pendingStates, (QList<bool>{true, false}));
     QCOMPARE(readTarget(), QByteArray("keep"));
     QVERIFY(!QFileInfo::exists(noSuffix.toLocalFile()));
 
     backend.saveProjectDialog(true);
-    QTRY_COMPARE(portal.saveCalls, 6);
+    QTRY_COMPARE(portal.saveCalls, 8);
     portal.respondWith(noSuffix.toString(QUrl::FullyEncoded));
-    QTRY_COMPARE(portal.saveCalls, 7);
+    QTRY_COMPARE(portal.saveCalls, 9);
     portal.respondWith(existingSuffix.toString(QUrl::FullyEncoded));
     QTRY_COMPARE(projectSaved.count(), 3); // bounced unsuffixed response and final accepted path
     QCOMPARE(projectSaved.last().at(0).toUrl(), existingSuffix);

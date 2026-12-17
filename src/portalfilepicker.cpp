@@ -264,7 +264,7 @@ bool PortalFilePicker::connectToRequestPath(const QString &path) {
     return QDBusConnection::sessionBus().connect(
         QStringLiteral("org.freedesktop.portal.Desktop"), m_pendingPath,
         QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"),
-        this, SLOT(handleResponse(uint,QVariantMap)));
+        this, SLOT(handleResponse(uint,QVariantMap,QDBusMessage)));
 }
 
 void PortalFilePicker::closePendingRequest() {
@@ -282,9 +282,14 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title,
     // A request whose Response never arrives (the portal crashed or was
     // killed with the dialog up) must not wedge every later dialog behind
     // it: close the stuck one best-effort and replace it.
-    if (m_pendingAction != Action::None) {
-        closePendingRequest();
-        clearPending();
+    const bool wasActive = active();
+    if (wasActive) {
+        if (action != Action::ConfirmProjectSuffix)
+            closePendingRequest();
+        // The suffix follow-up replaces an answered dialog. Other actions
+        // replace an unanswered one. Keep editing disabled during either
+        // handoff and only unlock when the final request finishes.
+        clearPending(action);
     }
 
     QDBusConnection bus = QDBusConnection::sessionBus();
@@ -293,6 +298,7 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title,
                           QStringLiteral("org.freedesktop.portal.FileChooser"),
                           bus);
     if (!portal.isValid()) {
+        clearPending();
         emit failed(tr("The XDG desktop portal file chooser is not available."));
         return;
     }
@@ -307,18 +313,17 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title,
     const QString predictedPath =
         QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(sender, token);
 
-    m_pendingAction = action;
     if (!connectToRequestPath(predictedPath)) {
         clearPending();
         emit failed(tr("Could not listen for the portal file picker response."));
         return;
     }
 
+    m_pendingAction = action;
     const int generation = ++m_pendingGeneration;
     auto *watcher = new QDBusPendingCallWatcher(
         portal.asyncCall(method, QString(), title, options), this);
     m_pendingWatcher = watcher;
-    emit pendingChanged();
 
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, generation]() {
         QDBusPendingReply<QDBusObjectPath> reply = *watcher;
@@ -345,35 +350,31 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title,
             QDBusConnection::sessionBus().disconnect(
                 QStringLiteral("org.freedesktop.portal.Desktop"), m_pendingPath,
                 QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"),
-                this, SLOT(handleResponse(uint,QVariantMap)));
+                this, SLOT(handleResponse(uint,QVariantMap,QDBusMessage)));
             if (!connectToRequestPath(actualPath)) {
                 clearPending();
                 emit failed(tr("Could not listen for the portal file picker response."));
             }
         }
     });
+    if (!wasActive)
+        emit pendingChanged();
 }
 
-void PortalFilePicker::handleResponse(uint response, const QVariantMap &results) {
+void PortalFilePicker::handleResponse(uint response, const QVariantMap &results,
+                                      const QDBusMessage &message) {
+    // A response already queued when we superseded its dialog cannot act as
+    // the new dialog's confirmation.
+    if (!active() || message.path() != m_pendingPath)
+        return;
     const Action action = m_pendingAction;
-    clearPending();
-
-    if (response != 0)
-        return;
-
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
-    if (uris.isEmpty())
+    if (response != 0 || uris.isEmpty()) {
+        clearPending();
         return;
+    }
 
     const QUrl url(uris.first());
-    if (action == Action::Open) {
-        emit openSelected(url);
-        return;
-    }
-    if (action == Action::OpenProject) {
-        emit projectOpenSelected(url);
-        return;
-    }
     if (action == Action::SaveProject && url.isLocalFile() && url.host().isEmpty()) {
         const QString path = url.toLocalFile();
         const QFileInfo target(path);
@@ -388,6 +389,15 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
                 Action::ConfirmProjectSuffix);
             return;
         }
+    }
+    clearPending();
+    if (action == Action::Open) {
+        emit openSelected(url);
+        return;
+    }
+    if (action == Action::OpenProject) {
+        emit projectOpenSelected(url);
+        return;
     }
     if (action == Action::SaveProject || action == Action::ConfirmProjectSuffix) {
         emit projectSaveSelected(url);
@@ -417,7 +427,7 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
     emit exportSelected(url, scaleHeight);
 }
 
-void PortalFilePicker::clearPending() {
+void PortalFilePicker::clearPending(Action nextAction) {
     const bool wasActive = active();
     // A caller that never gets its reply must not outlive the request it
     // belonged to (repeated stuck requests would otherwise pile them up).
@@ -429,11 +439,11 @@ void PortalFilePicker::clearPending() {
         QDBusConnection::sessionBus().disconnect(
             QStringLiteral("org.freedesktop.portal.Desktop"), m_pendingPath,
             QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"),
-            this, SLOT(handleResponse(uint,QVariantMap)));
+            this, SLOT(handleResponse(uint,QVariantMap,QDBusMessage)));
     }
 
     m_pendingPath.clear();
-    m_pendingAction = Action::None;
-    if (wasActive)
+    m_pendingAction = nextAction;
+    if (wasActive != active())
         emit pendingChanged();
 }

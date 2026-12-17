@@ -12,7 +12,7 @@ uses `.qcut` as the default name for new editable projects.
 | Save an open project | Writes in place without changing the extension |
 | Save Project As (Ctrl+Alt+Shift+S) | Suggests the current folder and base name with `.qcut`; a differently named copy leaves the original alone |
 | Enter the compatibility extension in Save / Save As | Keeps it without silently changing the path |
-| Enter a name with no extension | Windows adds `.qcut`; Linux offers the `.qcut` name in a second save dialog so you can confirm the exact destination |
+| Enter a name with no extension | Windows adds `.qcut`; if the Linux file picker returns an extensionless name, QuickCut offers the `.qcut` name in a second dialog so you can confirm the exact destination |
 | Enter an unsupported suffix | Shows an error and writes nothing |
 
 **Compatibility:** QuickCut still opens and saves `.omacut` files shipped with
@@ -35,8 +35,8 @@ referenced, not copied or re-encoded.
 - The Linux portal picker advertises both types with case-insensitive
   globs written as bracket pairs, because portal globs are case-sensitive.
   The backend supplies the Save dialog's suggested name. If the first
-  response has no extension, the portal suggests `.qcut` in one follow-up
-  dialog. Nothing is written until the selected path has a supported
+  response is still extensionless after any native defaults, QuickCut
+  suggests `.qcut` in one follow-up dialog. Nothing is written until the selected path has a supported
   suffix and that exact path is confirmed.
 - Keep scratch names, portal request tokens, CMake targets, test file names,
   and environment variables unchanged.
