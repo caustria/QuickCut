@@ -1,4 +1,8 @@
 {
+  "Playback": "Playback",
+  "Editing": "Editing",
+  "Timeline": "Timeline",
+  "Files and projects": "Files and projects",
   "%n clip(s) cut. V pastes after, Shift+V before.": {"one": "%n clip cut. V pastes after, Shift+V before.", "other": "%n clips cut. V pastes after, Shift+V before."},
   "Cut the clip or selection": "Cut the clip or selection",
   "Keep at least one clip.": "Keep at least one clip.",

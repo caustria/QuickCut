@@ -3223,17 +3223,53 @@ void BackendTests::qmlHotkeyPanelFits() {
     QmlHarness harness(backend);
     auto *window = showEditor(harness, backend);
     QVERIFY(window);
+    QVERIFY(!window->findChild<QQuickItem *>("hotkeyPanel"));
     QTest::keyClick(window, Qt::Key_Question);
     QTRY_VERIFY(window->property("helpVisible").toBool());
     auto *panel = window->findChild<QQuickItem *>("hotkeyPanel");
-    QVERIFY(panel);
+    auto *groups = window->findChild<QQuickItem *>("hotkeyGroups");
+    auto *scroll = window->findChild<QQuickItem *>("hotkeyScroll");
+    QVERIFY(panel && groups && scroll);
     for (const auto &size : {QSize(960, 680), QSize(640, 460)}) {
         window->resize(size);
         QTRY_COMPARE(window->size(), size);
         QTRY_VERIFY(panel->height() > 200);
         QTRY_VERIFY(panel->height() <= size.height() - 16);
         QTRY_VERIFY(panel->width() <= size.width() - 16);
+        QTRY_COMPARE(groups->property("columns").toInt(), size.width() == 640 ? 1 : 2);
     }
+    const auto before = backend.timeline.clips();
+    const auto time = playhead(harness);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+    const QPoint inside = scroll->mapToScene(QPointF(45, 45)).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, inside);
+    QVERIFY(window->property("helpVisible").toBool());
+    QWheelEvent wheel(inside, window->mapToGlobal(inside), {}, QPoint(0, -120),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(window, &wheel);
+    QTRY_VERIFY(scroll->property("contentY").toReal() > 0);
+    QTest::keyClick(window, Qt::Key_Home);
+    QTRY_COMPARE(scroll->property("contentY").toReal(), 0.0);
+    QTest::keyClick(window, Qt::Key_PageDown);
+    QTRY_VERIFY(scroll->property("contentY").toReal() > 0);
+    QTest::keyClick(window, Qt::Key_End);
+    QTRY_VERIFY(qAbs(scroll->property("contentY").toReal() + scroll->height()
+                         - scroll->property("contentHeight").toReal()) < 1);
+    QTest::keyClick(window, Qt::Key_Home);
+    QTRY_COMPARE(scroll->property("contentY").toReal(), 0.0);
+    QTest::keyClick(window, Qt::Key_Right);
+    QTest::keyClick(window, Qt::Key_X);
+    QCOMPARE(playhead(harness), time);
+    QCOMPARE(backend.timeline.clips(), before);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!window->findChild<QQuickItem *>("hotkeyPanel"));
+    QTest::keyClick(window, Qt::Key_Right);
+    QTRY_VERIFY(playhead(harness) > time);
+    QTest::keyClick(window, Qt::Key_Question);
+    QTRY_VERIFY(window->property("helpVisible").toBool());
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(2, 2));
+    QTRY_VERIFY(!window->property("helpVisible").toBool());
 }
 
 void BackendTests::qmlBracketsJumpBetweenClipEdges() {

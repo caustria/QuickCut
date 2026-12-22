@@ -535,7 +535,7 @@ ApplicationWindow {
         sequence: editBar.restoringLeftEdge ? "Home" : "End"
         context: Qt.ApplicationShortcut
         autoRepeat: false
-        enabled: editBar.enabled && editBar.canRestoreStagedEdge
+        enabled: !win.overlayOpen && editBar.enabled && editBar.canRestoreStagedEdge
         onActivated: editBar.restoreStagedEdge()
     }
 
@@ -1231,96 +1231,15 @@ ApplicationWindow {
     }
 
     // --- hotkey overlay ---
-    Rectangle {
+    Loader {
+        anchors.fill: parent
+        active: win.helpVisible
+        focus: active
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
-        visible: win.helpVisible
-        anchors.fill: parent
-        color: "#cc000000"
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: win.helpVisible = false
-        }
-
-        DialogPanel {
-            anchors.centerIn: parent
-            objectName: "hotkeyPanel"
-            width: Math.min(parent.width - 24, 900)
-            height: helpColumn.implicitHeight + 32
-
-            Column {
-                id: helpColumn
-                anchors.centerIn: parent
-                width: parent.width - 32
-                spacing: 8
-
-                Label {
-                    text: qsTr("Keyboard shortcuts")
-                    color: "white"
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                    bottomPadding: 8
-                }
-
-                Grid {
-                    id: helpGrid
-                    width: helpColumn.width
-                    columns: 2
-                    columnSpacing: 16
-                    rowSpacing: 5
-                    Repeater {
-                        model: [
-                            { keys: "Space", action: qsTr("Play / pause") },
-                            { keys: "0–9", action: qsTr("Jump to 0%–90% of the edit") },
-                            { keys: "← / →", action: qsTr("Move playhead 1s") },
-                            { keys: "Shift ← / →", action: qsTr("Move playhead 5s") },
-                            { keys: "Alt ← / →", action: qsTr("One frame; hold to move 0.2s") },
-                            { keys: "[ / ]", action: qsTr("Previous / next clip edge") },
-                            { keys: "S", action: qsTr("Split the clip at the playhead") },
-                            { keys: "X", action: qsTr("Cut the clip or selection") },
-                            { keys: "D", action: qsTr("Remove the clip") },
-                            { keys: "V / Shift V", action: qsTr("Paste after / before") },
-                            { keys: "Ctrl/Shift click", action: qsTr("Select clips (Esc clears)") },
-                            { keys: "Alt [ / ]", action: qsTr("Move the clip earlier / later") },
-                            { keys: "Ctrl Space", action: qsTr("Clip start to playhead") },
-                            { keys: "Ctrl Shift Space", action: qsTr("Clip end to playhead") },
-                            { keys: "Ctrl Z", action: qsTr("Undo (Ctrl Shift Z redo)") },
-                            { keys: "Z", action: qsTr("Zoom to the clip") },
-                            { keys: "C", action: qsTr("Compact timeline") },
-                            { keys: "Home / End", action: qsTr("Restore all while trimming in compact view") },
-                            { keys: "F", action: qsTr("Save the playhead frame as a PNG") },
-                            { keys: "Ctrl O", action: qsTr("Open a video") },
-                            { keys: "Ctrl Shift O", action: qsTr("Add a video after this clip") },
-                            { keys: "Ctrl S", action: qsTr("Export") },
-                            { keys: "Ctrl Alt O", action: qsTr("Open Project…") },
-                            { keys: "Ctrl Shift S", action: qsTr("Save Project") },
-                            { keys: "Ctrl Alt Shift S", action: qsTr("Save Project As…") },
-                            { keys: "Q", action: qsTr("Quit") },
-                            { keys: "?", action: qsTr("Show these shortcuts") }
-                        ]
-                        delegate: Row {
-                            width: (helpGrid.width - helpGrid.columnSpacing) / 2
-                            spacing: 8
-                            Label {
-                                width: 108
-                                horizontalAlignment: Text.AlignRight
-                                text: modelData.keys
-                                color: win.accent
-                                font.pixelSize: 13
-                                font.family: "monospace"
-                            }
-                            Label {
-                                width: parent.width - 108 - parent.spacing
-                                wrapMode: Text.Wrap
-                                text: modelData.action
-                                color: "#d6d6da"
-                                font.pixelSize: 13
-                            }
-                        }
-                    }
-                }
-            }
+        sourceComponent: HelpOverlay {
+            accent: win.accent
+            onDismissed: win.helpVisible = false
         }
     }
 
