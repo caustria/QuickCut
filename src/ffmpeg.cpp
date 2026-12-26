@@ -388,8 +388,16 @@ QStringList trimArgs(const QList<Segment> &segments, const QString &dst,
     QString inputs;
     for (int i = 0; i < segments.size(); ++i) {
         const Segment &segment = segments[i];
-        const QString length = QString::number(qMax(segment.end - segment.start, 0.0), 'f', 3);
-        args << "-ss" << QString::number(segment.start, 'f', 3) << "-t" << length;
+        // FFmpeg parses -ss/-t in microseconds. Millisecond rounding can
+        // move a fractional-frame boundary past its PTS and drop the
+        // first kept picture. Packet times from ffprobe are also rounded
+        // to microseconds, so bias both half-open boundaries a microsecond
+        // earlier. Derive the duration from those boundaries rather than
+        // rounding it independently, to exclude the out-point picture.
+        const qint64 startUs = qMax(qRound64(segment.start * 1000000.0) - 1, qint64(0));
+        const qint64 endUs = qMax(qRound64(segment.end * 1000000.0) - 1, qint64(0));
+        const QString length = QString::number(qMax(endUs - startUs, qint64(1)) / 1000000.0, 'f', 6);
+        args << "-ss" << QString::number(startUs / 1000000.0, 'f', 6) << "-t" << length;
         if (decoderThreads)
             args << "-threads:v" << QString::number(decoderThreads);
         args << "-i" << segment.path;

@@ -451,6 +451,8 @@ private slots:
     void exportDialogDelegatesSuggestedUrl();
     void suggestedExportUrlAlwaysUsesMp4();
     void exportClipWritesMp4();
+    void exportKeepsFractionalFrameBoundaries_data();
+    void exportKeepsFractionalFrameBoundaries();
     void frameStepsFollowPresentationTimes();
     void frameStepFailuresHaveTheirOwnNotice();
     void saveFrameWritesPngBesideTheSource();
@@ -2311,6 +2313,131 @@ void BackendTests::exportClipWritesMp4() {
              qPrintable(formatName(mp4Path)));
 }
 
+void BackendTests::exportKeepsFractionalFrameBoundaries_data() {
+    QTest::addColumn<QString>("rate");
+    QTest::addColumn<bool>("audio");
+    QTest::addColumn<bool>("roundedPacketTimes");
+    QTest::addColumn<QString>("variant");
+    QTest::newRow("24fps-audio") << QStringLiteral("24") << true << false << QString{};
+    QTest::newRow("24fps-packet-times") << QStringLiteral("24") << false << true << QString{};
+    QTest::newRow("ntsc-audio") << QStringLiteral("30000/1001") << true << true << QString{};
+    QTest::newRow("ntsc-silent") << QStringLiteral("30000/1001") << false << false << QString{};
+    QTest::newRow("nonzero-format-start") << QStringLiteral("24") << true << true << QStringLiteral("offset");
+    QTest::newRow("variable-frame-rate") << QStringLiteral("24") << true << true << QStringLiteral("vfr");
+    QTest::newRow("single-picture") << QStringLiteral("24") << false << true << QStringLiteral("single");
+}
+
+void BackendTests::exportKeepsFractionalFrameBoundaries() {
+    QFETCH(QString, rate);
+    QFETCH(bool, audio);
+    QFETCH(bool, roundedPacketTimes);
+    QFETCH(QString, variant);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QString source = dir.filePath("frame-ids.mp4");
+    const QString output = dir.filePath("cut.mp4");
+    const QString ffmpegBin = QStandardPaths::findExecutable("ffmpeg");
+
+    // Each picture carries a different gray value; B-frames force decoding
+    // from a previous keyframe. Use generated footage, never a user's media.
+    QStringList args = {"-y", "-v", "error", "-f", "lavfi", "-i",
+                        QString("nullsrc=s=64x64:r=%1,geq=lum='16+5*N':cb=128:cr=128").arg(rate)};
+    if (audio)
+        args << "-f" << "lavfi" << "-i" << "sine=frequency=1000:sample_rate=48000"
+             << "-c:a" << "aac";
+    args << "-frames:v" << "32" << "-c:v" << "libx264" << "-g" << "30"
+         << "-bf" << "2" << "-pix_fmt" << "yuv420p" << "-shortest" << source;
+    QProcess fixture;
+    fixture.start(ffmpegBin, args);
+    QVERIFY(fixture.waitForFinished(20000));
+    QVERIFY2(fixture.exitCode() == 0, fixture.readAllStandardError().constData());
+
+    if (variant == "offset" || variant == "vfr") {
+        const QString altered = dir.filePath("altered.mp4");
+        QStringList transform = {"-v", "error", "-i", source};
+        if (variant == "offset")
+            transform << "-c" << "copy" << "-output_ts_offset" << "5";
+        else
+            transform << "-vf" << "select='not(mod(n,3))+eq(mod(n,5),1)'"
+                      << "-fps_mode" << "vfr" << "-c:v" << "libx264"
+                      << "-g" << "30" << "-c:a" << "copy";
+        transform << altered;
+        QProcess proc;
+        proc.start(ffmpegBin, transform);
+        QVERIFY(proc.waitForFinished(20000));
+        QVERIFY2(proc.exitCode() == 0, proc.readAllStandardError().constData());
+        source = altered;
+    }
+
+    const auto sourceInfo = ffmpeg::probe(source);
+    QVERIFY(sourceInfo.ok);
+    const QList<double> sourceTimes = ffmpeg::frameTimes(source, sourceInfo.start);
+    QCOMPARE(sourceTimes.size(), variant == "vfr" ? 16 : 32);
+    const double frame = rate == "24" ? 1.0 / 24.0 : 1001.0 / 30000.0;
+    const auto at = [&](int n) {
+        const double time = variant == "offset" ? sourceTimes.at(n) : n * frame;
+        return roundedPacketTimes ? qRound64(time * 1000000.0) / 1000000.0 : time;
+    };
+    // Reordered interior (non-keyframe) cuts, including a single picture.
+    // Includes boundaries rounded up and down by fractional frame periods.
+    edit::Clips clips = {{0, at(7), at(13)}, {0, at(1), at(4)},
+                         {0, at(16), at(17)}, {0, at(22), at(28)}};
+    QList<int> expected = {7, 8, 9, 10, 11, 12, 1, 2, 3, 16, 22, 23, 24, 25, 26, 27};
+    if (variant == "single") {
+        clips = {{0, at(7), at(8)}};
+        expected = {7};
+    } else if (variant == "vfr") {
+        // Select only the frames whose PTS is in the half-open ranges.
+        clips = {{0, sourceTimes.at(7), sourceTimes.at(10)},
+                 {0, sourceTimes.at(1), sourceTimes.at(4)},
+                 {0, sourceTimes.at(12), sourceTimes.at(13)}};
+        expected = {7, 8, 9, 1, 2, 3, 12};
+    }
+
+    ThumbProvider provider;
+    Backend backend(&provider, new FakeFilePicker);
+    QSignalSpy done(&backend, &Backend::exportDone), failed(&backend, &Backend::exportFailed);
+    QVERIFY(backend.load(QUrl::fromLocalFile(source)));
+    waitForProbe(backend);
+    backend.exportClips(QUrl::fromLocalFile(output), clips);
+    QTRY_VERIFY_WITH_TIMEOUT(done.count() + failed.count() > 0, 20000);
+    QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+
+    // Compare each decoded picture with its source, rather than checking
+    // just duration or the count (both can be correct after a one-frame slip).
+    const auto grayIds = [&](const QString &path) {
+        QProcess decoder;
+        decoder.start(ffmpegBin, {"-v", "error", "-i", path, "-map", "0:v:0",
+            "-vf", "scale=1:1", "-fps_mode", "passthrough", "-pix_fmt", "gray",
+            "-f", "rawvideo", "pipe:1"});
+        if (!decoder.waitForFinished(20000) || decoder.exitCode() != 0)
+            return QByteArray{};
+        return decoder.readAllStandardOutput();
+    };
+    const QByteArray input = grayIds(source);
+    const QByteArray actual = grayIds(output);
+    QCOMPARE(input.size(), sourceTimes.size());
+    QCOMPARE(actual.size(), expected.size());
+    for (qsizetype i = 0; i < expected.size(); ++i) {
+        const int got = static_cast<unsigned char>(actual.at(i));
+        const int want = static_cast<unsigned char>(input.at(expected.at(i)));
+        QVERIFY2(qAbs(got - want) <= 2,
+                 qPrintable(QString("Output picture %1 should come from source frame %2 (gray %3, got %4)")
+                                .arg(i).arg(expected.at(i)).arg(want).arg(got)));
+    }
+    const auto info = ffmpeg::probe(output);
+    QVERIFY(info.ok);
+    QCOMPARE(info.audio, audio);
+    if (variant != "vfr")
+        QVERIFY2(qAbs(info.duration - expected.size() * frame) < 0.002, qPrintable(QString::number(info.duration)));
+    const QList<double> times = ffmpeg::frameTimes(output, info.start);
+    QCOMPARE(times.size(), expected.size());
+    // VFR holds at the end of a segment depend on stream durations. Check
+    // its actual pictures above; CFR has unambiguous output timestamps.
+    if (variant != "vfr")
+        for (qsizetype i = 0; i < times.size(); ++i)
+            QVERIFY2(qAbs(times.at(i) - i * frame) < 0.0001, qPrintable(QString::number(times.at(i), 'f', 6)));
+}
 void BackendTests::exportOddSizedWebmWritesEvenMp4() {
     // Region and window captures can have odd dimensions (which VP9/WebM
     // allows and libx264 refuses unless rounded down to even).
@@ -4762,7 +4889,7 @@ void BackendTests::trimArgsReencodeForPreciseCuts() {
 
     // The segment is a fast input seek bounded by its length.
     const int seekAt = args.indexOf(QStringLiteral("-ss"));
-    QCOMPARE(args.mid(seekAt, 6), (QStringList{"-ss", "0.250", "-t", "0.500", "-i", "in.mp4"}));
+    QCOMPARE(args.mid(seekAt, 6), (QStringList{"-ss", "0.249999", "-t", "0.500000", "-i", "in.mp4"}));
 
     // Progress reporting goes to stdout so the UI can show a percentage.
     const int progressAt = args.indexOf(QStringLiteral("-progress"));
@@ -4833,7 +4960,7 @@ void BackendTests::trimArgsFitDifferentVideosTogether() {
                             "[1:V:0]scale='trunc(iw*sar/2)*2':ih,setsar=1,"
                             "scale=1920:1080:force_original_aspect_ratio=decrease,"
                             "pad=1920:1080:-1:-1,setsar=1,format=yuv420p[v1];"
-                            "anullsrc=r=48000:cl=stereo,atrim=duration=2.000,aformat=sample_fmts=fltp[a1];"
+                            "anullsrc=r=48000:cl=stereo,atrim=duration=2.000000,aformat=sample_fmts=fltp[a1];"
                             "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]"));
 }
 
