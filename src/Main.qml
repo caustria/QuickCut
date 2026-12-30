@@ -109,10 +109,16 @@ ApplicationWindow {
             return;
         player.pause();
         exportQualityChoices = backend.exportQualityChoices();
-        if (exportQualityChoices.length)
+        if (exportQualityChoices.length) {
             exportQualityVisible = true;
-        else
+            // Supersede a stuck Linux portal before waiting for the quality
+            // answer. An old response must not start an export or load media
+            // underneath this new dialog.
+            if (backend.filePickerActive)
+                backend.cancelSupersedableFilePicker();
+        } else {
             backend.exportDialog(0);
+        }
     }
     function ensureAudioOutput() {
         if (audioOutput === null && win.hasVideo)

@@ -31,23 +31,6 @@ struct PortalFileFilter {
 
 using PortalFileFilters = QList<PortalFileFilter>;
 
-// The portal's combo-box "choices" option: (id, label, [(option-id, option-label)], initial).
-struct PortalChoiceOption {
-    QString id;
-    QString label;
-};
-
-using PortalChoiceOptions = QList<PortalChoiceOption>;
-
-struct PortalChoice {
-    QString id;
-    QString label;
-    PortalChoiceOptions options;
-    QString initial;
-};
-
-using PortalChoices = QList<PortalChoice>;
-
 QDBusArgument &operator<<(QDBusArgument &argument, const PortalFilterRule &rule) {
     argument.beginStructure();
     argument << rule.type << rule.pattern;
@@ -76,44 +59,12 @@ const QDBusArgument &operator>>(const QDBusArgument &argument, PortalFileFilter 
     return argument;
 }
 
-QDBusArgument &operator<<(QDBusArgument &argument, const PortalChoiceOption &option) {
-    argument.beginStructure();
-    argument << option.id << option.label;
-    argument.endStructure();
-    return argument;
-}
-
-const QDBusArgument &operator>>(const QDBusArgument &argument, PortalChoiceOption &option) {
-    argument.beginStructure();
-    argument >> option.id >> option.label;
-    argument.endStructure();
-    return argument;
-}
-
-QDBusArgument &operator<<(QDBusArgument &argument, const PortalChoice &choice) {
-    argument.beginStructure();
-    argument << choice.id << choice.label << choice.options << choice.initial;
-    argument.endStructure();
-    return argument;
-}
-
-const QDBusArgument &operator>>(const QDBusArgument &argument, PortalChoice &choice) {
-    argument.beginStructure();
-    argument >> choice.id >> choice.label >> choice.options >> choice.initial;
-    argument.endStructure();
-    return argument;
-}
-
 void registerPortalFilterTypes() {
     static const bool registered = [] {
         qDBusRegisterMetaType<PortalFilterRule>();
         qDBusRegisterMetaType<PortalFilterRules>();
         qDBusRegisterMetaType<PortalFileFilter>();
         qDBusRegisterMetaType<PortalFileFilters>();
-        qDBusRegisterMetaType<PortalChoiceOption>();
-        qDBusRegisterMetaType<PortalChoiceOptions>();
-        qDBusRegisterMetaType<PortalChoice>();
-        qDBusRegisterMetaType<PortalChoices>();
         return true;
     }();
     Q_UNUSED(registered);
@@ -231,7 +182,7 @@ void PortalFilePicker::requestProjectSave(const QUrl &suggestedUrl, Action actio
     requestFile(QStringLiteral("SaveFile"), tr("Save Project"), opts, action);
 }
 
-void PortalFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int) {
+void PortalFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int selectedHeight) {
     const QFileInfo target(suggestedUrl.toLocalFile());
 
     QVariantMap options;
@@ -242,21 +193,11 @@ void PortalFilePicker::exportVideo(const QUrl &suggestedUrl, const QList<int> &s
     options.insert(QStringLiteral("filters"), QVariant::fromValue(mp4Filters()));
     options.insert(QStringLiteral("current_filter"), QVariant::fromValue(mp4Filter()));
 
-    // A "Quality" combo in the save dialog, only when there's a real downscale
-    // to offer — sources at or below 720p just export as they are.
-    if (!scaleHeights.isEmpty()) {
-        PortalChoiceOptions qualities = {{QStringLiteral("original"), tr("Original")}};
-        for (const int height : scaleHeights)
-            qualities.append({QString::number(height), QStringLiteral("%1p").arg(height)});
-        options.insert(QStringLiteral("choices"),
-                       QVariant::fromValue(PortalChoices{{QStringLiteral("quality"),
-                                                          tr("Quality"),
-                                                          qualities,
-                                                          QStringLiteral("original")}}));
-    }
-
+    // Quality was chosen in QuickCut before opening the filename dialog.
+    // Some portal implementations (including Folio) ignore custom choices,
+    // so keep the selected height with this request rather than their reply.
     requestFile(QStringLiteral("SaveFile"), tr("Save Video File"),
-                options, Action::Export);
+                options, Action::Export, scaleHeights.contains(selectedHeight) ? selectedHeight : 0);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -277,8 +218,15 @@ void PortalFilePicker::closePendingRequest() {
         QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Close")));
 }
 
+void PortalFilePicker::cancelActiveRequest() {
+    if (!active())
+        return;
+    closePendingRequest();
+    clearPending();
+}
+
 void PortalFilePicker::requestFile(const QString &method, const QString &title,
-                                   QVariantMap options, Action action) {
+                                   QVariantMap options, Action action, int scaleHeight) {
     // A request whose Response never arrives (the portal crashed or was
     // killed with the dialog up) must not wedge every later dialog behind
     // it: close the stuck one best-effort and replace it.
@@ -320,6 +268,7 @@ void PortalFilePicker::requestFile(const QString &method, const QString &title,
     }
 
     m_pendingAction = action;
+    m_pendingScaleHeight = scaleHeight;
     const int generation = ++m_pendingGeneration;
     auto *watcher = new QDBusPendingCallWatcher(
         portal.asyncCall(method, QString(), title, options), this);
@@ -368,6 +317,7 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results,
     if (!active() || message.path() != m_pendingPath)
         return;
     const Action action = m_pendingAction;
+    const int scaleHeight = m_pendingScaleHeight;
     const QStringList uris = results.value(QStringLiteral("uris")).toStringList();
     if (response != 0 || uris.isEmpty()) {
         clearPending();
@@ -406,24 +356,6 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results,
     if (action != Action::Export)
         return;
 
-    // The chosen quality rides along in the response: [("quality", "1080")],
-    // with "original" (or no choices at all) meaning no downscale.
-    int scaleHeight = 0;
-    const QVariant choicesVar = results.value(QStringLiteral("choices"));
-    if (choicesVar.canConvert<QDBusArgument>()) {
-        const QDBusArgument arg = choicesVar.value<QDBusArgument>();
-        arg.beginArray();
-        while (!arg.atEnd()) {
-            QString id;
-            QString value;
-            arg.beginStructure();
-            arg >> id >> value;
-            arg.endStructure();
-            if (id == QStringLiteral("quality"))
-                scaleHeight = value.toInt();  // "original" parses to 0
-        }
-        arg.endArray();
-    }
     emit exportSelected(url, scaleHeight);
 }
 
@@ -444,6 +376,7 @@ void PortalFilePicker::clearPending(Action nextAction) {
 
     m_pendingPath.clear();
     m_pendingAction = nextAction;
+    m_pendingScaleHeight = 0;
     if (wasActive != active())
         emit pendingChanged();
 }

@@ -78,6 +78,7 @@ public:
     QStringList patterns;
     QString currentName;
     QString currentPath;
+    bool hasCustomChoices = false;
 
     void respondWith(const QString &uri, uint response = 0, const QString &path = {}) {
         QVariantMap results;
@@ -103,6 +104,7 @@ public slots:
 private:
     QDBusObjectPath fileRequest(const QVariantMap &options) {
         currentName = options.value(QStringLiteral("current_name")).toString();
+        hasCustomChoices = options.contains(QStringLiteral("choices"));
         patterns.clear();
         const auto filters = options.value(QStringLiteral("filters")).value<QDBusArgument>();
         if (filters.currentSignature() == QStringLiteral("a(sa(us))")) {
@@ -152,6 +154,7 @@ public:
     bool pending() const override { return hasPending; }
     QUrl lastSuggestedUrl;
     QList<int> lastScaleHeights;
+    int lastSelectedHeight = -1;
 
     void openVideo() override { ++openCount; }
     void openProject() override { ++projectOpenCount; }
@@ -159,10 +162,11 @@ public:
     int projectOpenCount = 0;
     QUrl projectSaveUrl;
 
-    void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int = 0) override {
+    void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights, int selectedHeight = 0) override {
         ++exportCount;
         lastSuggestedUrl = suggestedUrl;
         lastScaleHeights = scaleHeights;
+        lastSelectedHeight = selectedHeight;
     }
 };
 
@@ -240,6 +244,7 @@ public:
     bool fileDialogOpen() const { return m_fileDialogOpen; }
     void setFileDialogOpen(bool open) { m_fileDialogOpen = open; emit fileDialogChanged(); }
     Q_INVOKABLE QVariantList exportQualityChoices() const { return qualityChoices; }
+    Q_INVOKABLE void cancelSupersedableFilePicker() {}
     Q_INVOKABLE void copyExportPath(const QString &) {}
     Q_INVOKABLE void exportDialog(int height = 0) {
         exportHeight = height;
@@ -420,6 +425,7 @@ private slots:
     void windowsLockedExportKeepsEncodedVideo_data();
     void windowsLockedExportKeepsEncodedVideo();
     void qmlExportQualityBlocksEditingKeys();
+    void qmlExportQualityUsesRealBackend();
     void translatorUsesPreferredCatalog();
     void badProjectKeepsCurrentEdit();
     void projectExtensionsAreRecognised();
@@ -552,6 +558,7 @@ private slots:
     void qmlDialogsAnswerToABareLetter();
     void stubBackendMatchesTheRealOne();
     void portalPickerReplacesAnUnansweredRequest();
+    void portalExportRetainsSelectedQuality();
 
 private:
     QUrl videoUrl() const { return QUrl::fromLocalFile(m_videoPath); }
@@ -1262,6 +1269,63 @@ void BackendTests::qmlExportQualityBlocksEditingKeys() {
     QTest::keyClick(window, Qt::Key_Escape);
     QVERIFY(!window->property("exportQualityVisible").toBool());
     QCOMPARE(backend.exportCount, 2);
+}
+
+void BackendTests::qmlExportQualityUsesRealBackend() {
+    const auto source = makeVideo(QStringLiteral("quality-source.mp4"), 1.0, true, "1920x1080", "4");
+    QVERIFY(!source.isEmpty());
+    ThumbProvider provider;
+    auto *picker = new FakeFilePicker;
+    Backend backend(&provider, picker);
+    QVERIFY(backend.load(QUrl::fromLocalFile(source)));
+    waitForProbe(backend);
+    waitForBackgroundWork(backend);
+    QCOMPARE(backend.exportQualityChoices(), (QVariantList{720}));
+    QmlHarness harness(backend);
+    auto *window = harness.window();
+    QVERIFY(window);
+    QTRY_VERIFY(window->isActive());
+    QSignalSpy done(&backend, &Backend::exportDone);
+    QSignalSpy failed(&backend, &Backend::exportFailed);
+
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+    QCOMPARE(picker->exportCount, 0); // no filename dialog until quality is chosen
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(!window->property("exportQualityVisible").toBool());
+    QCOMPARE(picker->exportCount, 0);
+
+    // Choosing a size through the real QML and backend must export that size;
+    // Original on the next request must not inherit the earlier selection.
+    const QList<int> selectedHeights{720, 0};
+    for (int i = 0; i < selectedHeights.size(); ++i) {
+        const int height = selectedHeights.at(i);
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+        const QString label = height ? QStringLiteral("720p") : QStringLiteral("Original");
+        QTRY_VERIFY(dialogButton(window, label));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenter(dialogButton(window, label)));
+        QTRY_COMPARE(picker->exportCount, i + 1);
+        QCOMPARE(picker->lastScaleHeights, (QList<int>{720}));
+        QCOMPARE(picker->lastSelectedHeight, height);
+        const QString output = m_dir.filePath(QStringLiteral("quality-output-%1.mp4").arg(height));
+        emit picker->exportSelected(QUrl::fromLocalFile(output), picker->lastSelectedHeight);
+        QTRY_VERIFY_WITH_TIMEOUT(done.count() == i + 1 || !failed.isEmpty(), 30000);
+        QVERIFY2(failed.isEmpty(), failed.isEmpty() ? "" : qPrintable(failed.last().first().toString()));
+        const auto info = ffmpeg::probe(output);
+        QVERIFY(info.ok);
+        QCOMPARE(QSize(info.width, info.height), height ? QSize(1280, 720) : QSize(1920, 1080));
+        QVERIFY(info.audio);
+    }
+    // <=720p bypasses the quality dialog, as before, without leaking 720.
+    QVERIFY(backend.load(videoUrl()));
+    waitForProbe(backend);
+    waitForBackgroundWork(backend);
+    QVERIFY(backend.exportQualityChoices().isEmpty());
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_COMPARE(picker->exportCount, 3);
+    QVERIFY(!window->property("exportQualityVisible").toBool());
+    QCOMPARE(picker->lastSelectedHeight, 0);
 }
 
 void BackendTests::translatorUsesPreferredCatalog() {
@@ -5584,62 +5648,68 @@ void BackendTests::qmlDropTakesOnlyLocalFiles() {
     QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
 }
 
-void BackendTests::portalPickerReplacesAnUnansweredRequest() {
-#ifdef Q_OS_WIN
-    QSKIP("Linux desktop portal test");
-#else
+#ifndef Q_OS_WIN
+static void runIsolatedPortalTest(const QString &testName) {
     // The picker talks to whatever DBUS_SESSION_BUS_ADDRESS named when this
     // process first touched the session bus, and by the time a test runs
     // that is the real bus, where a real portal owns the name. So the
     // parent invocation starts a private daemon with no service
     // activation (nothing real can claim the name there) and re-runs just
     // this test in a child born on that bus.
+    const QString dbusDaemon = QStandardPaths::findExecutable(QStringLiteral("dbus-daemon"));
+    if (dbusDaemon.isEmpty())
+        QSKIP("dbus-daemon is not available");
+
+    QTemporaryDir busDir;
+    QVERIFY(busDir.isValid());
+    const QString socketPath = busDir.filePath(QStringLiteral("bus.sock"));
+    {
+        QFile conf(busDir.filePath(QStringLiteral("bus.conf")));
+        QVERIFY(conf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        conf.write(QStringLiteral(
+            "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" "
+            "\"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+            "<busconfig><type>session</type>"
+            "<listen>unix:path=%1</listen><auth>EXTERNAL</auth>"
+            "<policy context=\"default\"><allow user=\"*\"/><allow own=\"*\"/>"
+            "<allow send_destination=\"*\" eavesdrop=\"true\"/>"
+            "<allow receive_sender=\"*\" eavesdrop=\"true\"/>"
+            "<allow send_requested_reply=\"true\" send_type=\"method_return\"/>"
+            "<allow send_requested_reply=\"true\" send_type=\"error\"/>"
+            "<allow receive_requested_reply=\"true\"/></policy></busconfig>\n")
+                       .arg(socketPath)
+                       .toUtf8());
+    }
+    QProcess daemon;
+    daemon.start(dbusDaemon, {QStringLiteral("--config-file"),
+                              busDir.filePath(QStringLiteral("bus.conf")),
+                              QStringLiteral("--fork"), QStringLiteral("--print-pid=1")});
+    QVERIFY(daemon.waitForFinished(10000));
+    const int daemonPid = QString::fromUtf8(daemon.readAllStandardOutput()).trimmed().toInt();
+    QVERIFY(daemonPid > 0);
+
+    QProcess child;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"),
+               QStringLiteral("unix:path=") + socketPath);
+    env.insert(QStringLiteral("OMACUT_PORTAL_TEST_CHILD"), QStringLiteral("1"));
+    child.setProcessEnvironment(env);
+    child.start(QCoreApplication::applicationFilePath(),
+                {testName});
+    const bool finished = child.waitForFinished(60000);
+    const QByteArray childOut = child.readAll();
+    QProcess::execute(QStringLiteral("kill"), {QString::number(daemonPid)});
+    QVERIFY2(finished, qPrintable(QString::fromUtf8(childOut)));
+    QVERIFY2(child.exitCode() == 0, qPrintable(QString::fromUtf8(childOut)));
+}
+#endif
+
+void BackendTests::portalPickerReplacesAnUnansweredRequest() {
+#ifdef Q_OS_WIN
+    QSKIP("Linux desktop portal test");
+#else
     if (!qEnvironmentVariableIsSet("OMACUT_PORTAL_TEST_CHILD")) {
-        const QString dbusDaemon = QStandardPaths::findExecutable(QStringLiteral("dbus-daemon"));
-        if (dbusDaemon.isEmpty())
-            QSKIP("dbus-daemon is not available");
-
-        QTemporaryDir busDir;
-        QVERIFY(busDir.isValid());
-        const QString socketPath = busDir.filePath(QStringLiteral("bus.sock"));
-        {
-            QFile conf(busDir.filePath(QStringLiteral("bus.conf")));
-            QVERIFY(conf.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            conf.write(QStringLiteral(
-                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" "
-                "\"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
-                "<busconfig><type>session</type>"
-                "<listen>unix:path=%1</listen><auth>EXTERNAL</auth>"
-                "<policy context=\"default\"><allow user=\"*\"/><allow own=\"*\"/>"
-                "<allow send_destination=\"*\" eavesdrop=\"true\"/>"
-                "<allow receive_sender=\"*\" eavesdrop=\"true\"/>"
-                "<allow send_requested_reply=\"true\" send_type=\"method_return\"/>"
-                "<allow send_requested_reply=\"true\" send_type=\"error\"/>"
-                "<allow receive_requested_reply=\"true\"/></policy></busconfig>\n")
-                           .arg(socketPath)
-                           .toUtf8());
-        }
-        QProcess daemon;
-        daemon.start(dbusDaemon, {QStringLiteral("--config-file"),
-                                  busDir.filePath(QStringLiteral("bus.conf")),
-                                  QStringLiteral("--fork"), QStringLiteral("--print-pid=1")});
-        QVERIFY(daemon.waitForFinished(10000));
-        const int daemonPid = QString::fromUtf8(daemon.readAllStandardOutput()).trimmed().toInt();
-        QVERIFY(daemonPid > 0);
-
-        QProcess child;
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"),
-                   QStringLiteral("unix:path=") + socketPath);
-        env.insert(QStringLiteral("OMACUT_PORTAL_TEST_CHILD"), QStringLiteral("1"));
-        child.setProcessEnvironment(env);
-        child.start(QCoreApplication::applicationFilePath(),
-                    {QStringLiteral("portalPickerReplacesAnUnansweredRequest")});
-        const bool finished = child.waitForFinished(60000);
-        const QByteArray childOut = child.readAll();
-        QProcess::execute(QStringLiteral("kill"), {QString::number(daemonPid)});
-        QVERIFY2(finished, qPrintable(QString::fromUtf8(childOut)));
-        QVERIFY2(child.exitCode() == 0, qPrintable(QString::fromUtf8(childOut)));
+        runIsolatedPortalTest(QStringLiteral("portalPickerReplacesAnUnansweredRequest"));
         return;
     }
 
@@ -5825,6 +5895,107 @@ void BackendTests::portalPickerReplacesAnUnansweredRequest() {
 #endif
 }
 
+
+void BackendTests::portalExportRetainsSelectedQuality() {
+#ifdef Q_OS_WIN
+    QSKIP("Linux desktop portal test");
+#else
+    if (!qEnvironmentVariableIsSet("OMACUT_PORTAL_TEST_CHILD")) {
+        runIsolatedPortalTest(QStringLiteral("portalExportRetainsSelectedQuality"));
+        return;
+    }
+    QVERIFY(QDBusConnection::sessionBus().isConnected());
+    FakePortalService portal;
+    QVERIFY(QDBusConnection::sessionBus().registerService(QStringLiteral("org.freedesktop.portal.Desktop")));
+    QVERIFY(QDBusConnection::sessionBus().registerObject(QStringLiteral("/org/freedesktop/portal/desktop"),
+                                                         &portal, QDBusConnection::ExportAllSlots));
+    const auto source = makeVideo(QStringLiteral("portal-quality-source.mp4"), 1.0, true, "1920x1080", "4");
+    QVERIFY(!source.isEmpty());
+    ThumbProvider provider;
+    auto *picker = new PortalFilePicker;
+    Backend backend(&provider, picker);
+    QVERIFY(backend.load(QUrl::fromLocalFile(source)));
+    waitForProbe(backend);
+    waitForBackgroundWork(backend);
+    QmlHarness harness(backend);
+    auto *window = harness.window();
+    QVERIFY(window);
+    QTRY_VERIFY(window->isActive());
+    QSignalSpy selected(picker, &FilePicker::exportSelected);
+    QSignalSpy done(&backend, &Backend::exportDone);
+    QSignalSpy failed(&backend, &Backend::exportFailed);
+    QSignalSpy pickerFailed(picker, &FilePicker::failed);
+
+    // Start and choose 720p with the actual app shortcut/dialog. A Folio-like
+    // portal supplies only URIs on success; quality must survive in the app.
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+    QCOMPARE(portal.saveCalls, 0);
+    QTRY_VERIFY(dialogButton(window, QStringLiteral("720p")));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      itemCenter(dialogButton(window, QStringLiteral("720p"))));
+    QTRY_COMPARE(portal.saveCalls, 1);
+    QVERIFY(!portal.hasCustomChoices); // no duplicate chooser on GTK/KDE either
+    QVERIFY(backend.filePickerActive());
+    const auto canceledPath = portal.currentPath;
+    const auto canceledOutput = QUrl::fromLocalFile(m_dir.filePath("portal-canceled.mp4"));
+    portal.respondWith(canceledOutput.toString(QUrl::FullyEncoded), 1);
+    QTRY_VERIFY(!backend.filePickerActive());
+    QCOMPARE(selected.count(), 0);
+    QVERIFY(!QFileInfo::exists(canceledOutput.toLocalFile()));
+
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+    QTRY_VERIFY(dialogButton(window, QStringLiteral("720p")));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                      itemCenter(dialogButton(window, QStringLiteral("720p"))));
+    QTRY_COMPARE(portal.saveCalls, 2);
+    const auto stalePath = portal.currentPath;
+    const auto staleOutput = QUrl::fromLocalFile(m_dir.filePath("portal-stale.mp4"));
+    // Another Ctrl+S while the old portal is stuck must close it before the
+    // quality sheet opens, not let its delayed reply start an export.
+    QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+    QTRY_COMPARE(portal.closeCalls, 1);
+    QVERIFY(!backend.filePickerActive());
+    portal.respondWith(staleOutput.toString(QUrl::FullyEncoded), 0, stalePath);
+    portal.respondWith(canceledOutput.toString(QUrl::FullyEncoded), 0, canceledPath);
+    QTest::qWait(50);
+    QVERIFY(selected.isEmpty());
+    QVERIFY(!backend.busy());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(!window->property("exportQualityVisible").toBool());
+    QVERIFY(!QFileInfo::exists(staleOutput.toLocalFile()));
+
+    // Original after cancellation is independent of the earlier choice.
+    const QList<int> selectedHeights{0, 720};
+    for (int i = 0; i < selectedHeights.size(); ++i) {
+        const int height = selectedHeights.at(i);
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_VERIFY(window->property("exportQualityVisible").toBool());
+        const auto label = height ? QStringLiteral("720p") : QStringLiteral("Original");
+        QTRY_VERIFY(dialogButton(window, label));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, itemCenter(dialogButton(window, label)));
+        QTRY_COMPARE(portal.saveCalls, 3 + i);
+        QVERIFY(!portal.hasCustomChoices);
+        const auto output = QUrl::fromLocalFile(m_dir.filePath(QStringLiteral("portal-quality-%1.mp4").arg(height)));
+        portal.respondWith(output.toString(QUrl::FullyEncoded)); // no choices
+        QTRY_COMPARE(selected.count(), 1 + i);
+        QCOMPARE(selected.last().at(0).toUrl(), output);
+        QCOMPARE(selected.last().at(1).toInt(), height);
+        QTRY_VERIFY_WITH_TIMEOUT(done.count() == i + 1 || !failed.isEmpty(), 30000);
+        QVERIFY2(failed.isEmpty(), failed.isEmpty() ? "" : qPrintable(failed.last().first().toString()));
+        const auto result = ffmpeg::probe(output.toLocalFile());
+        QVERIFY(result.ok);
+        QCOMPARE(QSize(result.width, result.height), height ? QSize(1280, 720) : QSize(1920, 1080));
+        QVERIFY(result.audio);
+    }
+    QVERIFY(!backend.filePickerActive());
+    QVERIFY(pickerFailed.isEmpty());
+    QDBusConnection::sessionBus().unregisterObject(QStringLiteral("/org/freedesktop/portal/desktop"));
+    QDBusConnection::sessionBus().unregisterService(QStringLiteral("org.freedesktop.portal.Desktop"));
+#endif
+}
 
 // ---------------------------------------------------------------------------
 // The timeline view as a function of the edit.

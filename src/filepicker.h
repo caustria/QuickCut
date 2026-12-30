@@ -15,11 +15,14 @@ public:
     virtual bool pending() const { return false; }
     // Editing must also stop during a supersedable Linux request.
     virtual bool active() const { return pending(); }
+    // Only supersedable pickers implement cancellation. Native modal pickers
+    // retain ownership until their dialog is answered.
+    virtual void cancelActiveRequest() {}
     virtual void openVideo() = 0;
     virtual void openProject() = 0;
     virtual void saveProject(const QUrl &suggestedUrl) = 0;
-    // scaleHeights are the downscale choices to offer besides "Original"
-    // (e.g. {1080, 720}), matched by min(width, height) of the source.
+    // The app already chose selectedHeight (0 for Original); scaleHeights
+    // are the allowed downscales, matched by min(width, height) of the source.
     virtual void exportVideo(const QUrl &suggestedUrl, const QList<int> &scaleHeights,
                              int selectedHeight = 0) = 0;
 

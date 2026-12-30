@@ -585,14 +585,18 @@ void Backend::addVideoDialog(double t) {
 
 QVariantList Backend::exportQualityChoices() const {
     QVariantList choices;
-#ifdef Q_OS_WIN
-    if (!m_videos.isEmpty()) {
+    if (!m_videos.isEmpty() && !m_timeline.clips().isEmpty()) {
         const auto &frame = m_videos.value(m_timeline.clips().value(0).source).info;
         for (int height : exportHeights(frame.width, frame.height))
             choices.append(height);
     }
-#endif
     return choices;
+}
+
+void Backend::cancelSupersedableFilePicker() {
+    // A Linux picker may be replaced, but do not cancel a native modal.
+    if (filePickerActive() && !fileDialogOpen())
+        m_filePicker->cancelActiveRequest();
 }
 
 void Backend::exportDialog(int selectedHeight) {

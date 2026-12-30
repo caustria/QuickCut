@@ -74,6 +74,7 @@ public:
     Q_INVOKABLE void saveProjectDialog(bool saveAs = false);
     // Exports the clips as they are when the dialog opens.
     Q_INVOKABLE QVariantList exportQualityChoices() const;
+    Q_INVOKABLE void cancelSupersedableFilePicker();
     Q_INVOKABLE void copyExportPath(const QString &path);
     Q_INVOKABLE void exportDialog(int selectedHeight = 0);
 
